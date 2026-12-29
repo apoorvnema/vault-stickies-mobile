@@ -88,7 +88,7 @@ struct RootView: View {
             case let .pair(p):
                 Button("Pair") { sync.pair(p) }
                 Button("Cancel", role: .cancel) {}
-            case .error, .problem:
+            case .error, .problem, .keptBoth:
                 Button("OK", role: .cancel) {}
             }
         } message: { a in
@@ -110,12 +110,15 @@ final class AppRouter: ObservableObject {
         case error(String)
         /// Something that didn't work in the app itself.
         case problem(String)
+        /// Both this editor and another app changed the same lines of a note.
+        case keptBoth
 
         var title: String {
             switch self {
             case let .pair(p): return "Sync with \(p.name)?"
             case .error: return "Couldn't use the link"
             case .problem: return "That didn't work"
+            case .keptBoth: return "Kept both versions"
             }
         }
 
@@ -123,6 +126,7 @@ final class AppRouter: ObservableObject {
         func message(settings s: SyncSettings) -> String {
             switch self {
             case let .error(m), let .problem(m): return m
+            case .keptBoth: return "This note was also changed elsewhere. That version was saved as a separate note."
             case let .pair(p):
                 var parts = ["Notes sync directly with this computer whenever both are on the same network, with no server in between. Changes made on either side show up on the other within seconds."]
                 if s.enabled {

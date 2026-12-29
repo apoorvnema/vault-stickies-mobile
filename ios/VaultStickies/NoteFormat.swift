@@ -52,6 +52,13 @@ enum NoteFormat {
         return s
     }
 
+    /// A body as its file keeps it: no empty lines around it.
+    static func tidy(_ body: String) -> String {
+        trimEnd(trimChars(body.replacingOccurrences(of: "\r\n", with: "\n"), "\n")) + "\n"
+    }
+
+    static func sameText(_ a: String, _ b: String) -> Bool { tidy(a) == tidy(b) }
+
     static func fmGet(_ fm: [String], _ key: String) -> String? {
         let k = key + ":"
         guard let line = fm.first(where: { $0.hasPrefix(k) }) else { return nil }
