@@ -14,6 +14,8 @@ struct EditorView: View {
     @State var color = "yellow"
     @State private var pinned = false
     @State private var updated = ""
+    @State private var reminder: Date?
+    @State private var ask: ReminderAsk?
     @State private var saved = ""
     /// The note this text started from, so that a save can tell what changed elsewhere.
     @State private var base: NoteStore.Base?
@@ -34,7 +36,7 @@ struct EditorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(MdLine.doneLast(MdLine.parse(text)).enumerated()), id: \.offset) { _, l in
                                 // Tapping a line edits it; the checkbox and link cards keep their own taps.
-                                MdLineView(line: l, paper: p, compact: false) { i in text = NoteFormat.toggleTask(text, line: i) }
+                                MdLineView(line: l, paper: p, compact: false, onToggle: { i in text = NoteFormat.toggleTask(text, line: i) }, onRemind: { askItem($0) })
                                     .contentShape(Rectangle())
                                     .onTapGesture { edit(at: l.index) }
                             }
@@ -55,6 +57,9 @@ struct EditorView: View {
             HStack {
                 Text(updated.isEmpty ? "" : "Edited \(updated)").font(.caption).foregroundStyle(p.faint)
                 Spacer()
+                if let at = reminder {
+                    Button { askNote() } label: { ReminderChip(at: at, paper: p) }.buttonStyle(.plain)
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(p.bar.opacity(0.5))
@@ -69,6 +74,8 @@ struct EditorView: View {
                     Image(systemName: pinned ? "pin.fill" : "pin")
                 }
                 .accessibilityLabel(pinned ? "Unpin" : "Pin")
+                Button { askNote() } label: { Image(systemName: reminder == nil ? "bell" : "bell.fill") }
+                    .accessibilityLabel("Remind me of this note")
                 Menu {
                     Picker("Color", selection: Binding(get: { color }, set: { c in color = c; flush(); store.setColor(id, c) })) {
                         ForEach(NoteFormat.colors, id: \.self) { c in
@@ -90,9 +97,11 @@ struct EditorView: View {
             }
         }
         .tint(p.ink)
+        .sheet(item: $ask) { ReminderSheet(ask: $0) }
         .onAppear {
+            controller.onRemind = { askItem($0) }
             guard !loaded, let n = store.note(id) else { return }
-            text = n.body; saved = n.body; color = n.color; pinned = n.pinned; updated = n.updated
+            text = n.body; saved = n.body; color = n.color; pinned = n.pinned; updated = n.updated; reminder = n.reminder
             base = NoteStore.Base(body: n.body, color: n.color)
             // Notes open as a preview, as on Android; an empty one opens for typing.
             focusOnOpen = NoteFormat.isEffectivelyEmpty(n.body)
@@ -109,7 +118,7 @@ struct EditorView: View {
         .onReceive(store.$notes) { _ in
             // A sync changed this note: show it, unless there's typing not saved yet.
             guard text == saved, let n = store.note(id) else { return }
-            updated = n.updated
+            updated = n.updated; reminder = n.reminder
             color = n.color; pinned = n.pinned
             base = NoteStore.Base(body: n.body, color: n.color)
             guard !NoteFormat.sameText(n.body, saved) else { return }
@@ -135,6 +144,23 @@ struct EditorView: View {
         startLine = line
         focusOnOpen = true
         preview = false
+    }
+
+    private func askNote() {
+        ask = ReminderAsk(title: "Remind me of this note", current: reminder) { at in
+            flush()
+            store.setReminder(id, at)
+            reminder = at
+        }
+    }
+
+    private func askItem(_ line: Int) {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.indices.contains(line), let item = NoteFormat.taskText(lines[line]) else {
+            router.alert = .error("Put the cursor in a checklist item first.")
+            return
+        }
+        ask = ReminderAsk(title: "Remind me of this item", current: Remind.of(item)) { text = Remind.setItem(text, line: line, $0) }
     }
 
     private func flush() {

@@ -3,6 +3,7 @@ package app.vaultstickies
 import android.app.Application
 import android.content.res.Configuration
 import android.os.Build
+import app.vaultstickies.remind.Reminders
 import app.vaultstickies.sync.CloudSync
 import app.vaultstickies.ui.AppTheme
 import app.vaultstickies.widget.Widgets
@@ -12,6 +13,7 @@ class App : Application() {
         super.onCreate()
         AppTheme.load(this)
         CloudSync.init(this)
+        Reminders.init(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

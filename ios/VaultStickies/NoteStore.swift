@@ -10,6 +10,8 @@ struct Note: Identifiable, Equatable {
     let updated: String
     let modified: Date
     let pinned: Bool
+    /// The whole note's reminder; those of its items are in the text.
+    var reminder: Date?
 }
 
 /// One lock for the notes folder: the app's edits and a sync never write at the same time.
@@ -52,6 +54,8 @@ final class NoteStore: ObservableObject {
 
     /// Called after the app changed a note (sync schedules itself here).
     var onLocalChange: (() -> Void)?
+    /// Called after the notes were read again (the reminders check themselves).
+    var onNotes: (() -> Void)?
     /// Called after the notes folder changed (sync starts over with the new folder).
     var onFolderChange: (() -> Void)?
 
@@ -256,7 +260,7 @@ final class NoteStore: ObservableObject {
         let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
         return Note(id: url.lastPathComponent, title: NoteFormat.titleOf(p.body, fallback: url.lastPathComponent), body: p.body,
                     color: NoteFormat.colorOf(p.fm), updated: NoteFormat.fmGet(p.fm, "updated") ?? "", modified: mod,
-                    pinned: NoteFormat.isPinned(p.fm))
+                    pinned: NoteFormat.isPinned(p.fm), reminder: Remind.parse(NoteFormat.fmGet(p.fm, Remind.key)))
     }
 
     /// Notes in board order: pinned first; notes placed by hand keep their
@@ -275,6 +279,7 @@ final class NoteStore: ObservableObject {
             }
         }
         trash = noteFiles(in: trashDir).compactMap(load).sorted { $0.modified > $1.modified }
+        onNotes?()
     }
 
     func note(_ id: String) -> Note? { load(dir.appendingPathComponent(id)) }
@@ -436,6 +441,31 @@ final class NoteStore: ObservableObject {
             try? write(url, NoteFormat.compose(p))
         }
         changed()
+    }
+
+    /// Sets the whole note's reminder, or removes it.
+    func setReminder(_ id: String, _ at: Date?) {
+        locked {
+            let url = dir.appendingPathComponent(id)
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+            var p = NoteFormat.parse(text)
+            NoteFormat.setReminder(&p, at)
+            try? write(url, NoteFormat.compose(p))
+        }
+        changed()
+    }
+
+    /// Answers the reminder set to `was` on the item `text`, or on the whole
+    /// note when that is nil: removes it, or moves it to `to`. `tick` ticks the
+    /// item. Nothing happens when it was changed or removed meanwhile.
+    func answerReminder(_ id: String, text: String?, was: Date, to: Date?, tick: Bool) {
+        guard let n = note(id) else { return }
+        if let text {
+            guard let body = Remind.changeItem(n.body, text: text, was: was, to: to, tick: tick) else { return }
+            saveFrom(Base(body: n.body, color: n.color), id, body: body, color: nil)
+        } else if n.reminder == was {
+            setReminder(id, to)
+        }
     }
 
     func setColor(_ id: String, _ color: String) {

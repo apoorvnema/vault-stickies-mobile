@@ -13,6 +13,7 @@ struct BoardView: View {
     @State private var query = ""
     @State private var dragging: String?
     @State private var now = Date()
+    @State private var ask: ReminderAsk?
 
     private var shown: [Note] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -68,6 +69,7 @@ struct BoardView: View {
                 case .trash: TrashView()
                 }
             }
+            .sheet(item: $ask) { ReminderSheet(ask: $0) }
             .safeAreaInset(edge: .bottom) { undoBar }
             .overlay(alignment: .bottomTrailing) {
                 if router.editing == nil && store.lastTrashed == nil {
@@ -152,6 +154,9 @@ struct BoardView: View {
     @ViewBuilder private func cardMenu(_ n: Note) -> some View {
         Button { router.editing = n.id } label: { Label("Open", systemImage: "square.and.pencil") }
         Button { store.setPinned(n.id, !n.pinned) } label: { Label(n.pinned ? "Unpin" : "Pin", systemImage: n.pinned ? "pin.slash" : "pin") }
+        Button {
+            ask = ReminderAsk(title: "Remind me of this note", current: n.reminder) { store.setReminder(n.id, $0) }
+        } label: { Label("Remind me…", systemImage: "bell") }
         Menu {
             ForEach(NoteFormat.colors, id: \.self) { c in
                 Button { store.setColor(n.id, c) } label: {
@@ -315,6 +320,7 @@ struct NoteCard: View {
                     }
             }
             .frame(maxHeight: Self.maxBody)
+            if let at = note.reminder { ReminderChip(at: at, paper: p) }
             if !note.updated.isEmpty {
                 Text(note.updated).font(.system(size: 10)).foregroundStyle(p.faint).padding(.top, 2)
             }

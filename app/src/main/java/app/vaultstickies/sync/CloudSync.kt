@@ -15,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.vaultstickies.data.SyncStatus
 import app.vaultstickies.data.Vault
+import app.vaultstickies.remind.Reminders
 import app.vaultstickies.widget.Widgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -73,7 +74,10 @@ object CloudSync {
     /** Sets up the hooks and background schedule. Called once per process. */
     fun init(c: Context) {
         val app = c.applicationContext
-        Vault.onLocalChange = { ctx -> if (enabled(ctx)) schedule(ctx) }
+        Vault.onLocalChange = { ctx ->
+            if (enabled(ctx)) schedule(ctx)
+            Reminders.checkSoon(ctx)
+        }
         Vault.cloudStatus = { _status.value }
         _status.value = loadStatus(app)
         if (enabled(app)) schedulePeriodic(app) else WorkManager.getInstance(app).cancelUniqueWork(PERIODIC)
@@ -108,6 +112,18 @@ object CloudSync {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(c.applicationContext).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /**
+     * After a reminder's alert: syncs at once and a few times more, to take
+     * the alert away soon when it is answered on another device.
+     */
+    fun followUp(c: Context) {
+        if (!enabled(c)) return
+        for (minutes in listOf(0L, 1L, 3L, 10L)) {
+            val req = OneTimeWorkRequestBuilder<SyncWorker>().setInitialDelay(minutes, TimeUnit.MINUTES).setConstraints(network).build()
+            WorkManager.getInstance(c.applicationContext).enqueueUniqueWork("cloud-sync-reminder-$minutes", ExistingWorkPolicy.REPLACE, req)
+        }
     }
 
     private fun schedulePeriodic(c: Context) {
@@ -247,6 +263,7 @@ object CloudSync {
                 setStatus(c) { it.copy(syncing = false, lastOk = now(), updated = now(), message = out.summary) }
                 if (out.changedLocal) {
                     _changes.value = _changes.value + 1
+                    runCatching { Reminders.check(c) }
                     runCatching { Widgets.refreshAll(c) }
                 }
             }

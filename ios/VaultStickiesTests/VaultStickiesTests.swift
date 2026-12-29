@@ -324,6 +324,62 @@ final class LinkTests: XCTestCase {
     }
 }
 
+/// Reminders in the notes; the same cases as Android's `RemindTest`.
+@MainActor
+final class RemindTests: XCTestCase {
+    private func t(_ s: String) -> Date { Remind.parse(s)! }
+
+    func testReadsAndWritesAnItemsReminder() {
+        let item = "Call mum ⏰ 2026-12-30 18:00"
+        XCTAssertEqual(Remind.of(item), t("2026-12-30 18:00"))
+        XCTAssertEqual(Remind.strip(item), "Call mum")
+        XCTAssertEqual(Remind.with("Call mum", Remind.of(item)), item)
+        XCTAssertEqual(Remind.with(item, t("2027-01-02 08:05")), "Call mum ⏰ 2027-01-02 08:05")
+        XCTAssertEqual(Remind.with(item, nil), "Call mum")
+        XCTAssertEqual(Remind.strip("Pay ⏰\u{FE0F}2026-12-30T18:00 📅 2026-12-31"), "Pay 📅 2026-12-31")
+        XCTAssertEqual(NoteFormat.titleOf("- [ ] " + item, fallback: ""), "Call mum")
+        XCTAssertEqual(Remind.parse("\"2026-12-30T18:00:00\""), t("2026-12-30 18:00"))
+        for s in ["", "⏰", "wake up ⏰ early", "⏰ 2026-12-30", "⏰ 2026-13-30 18:00", "⏰ 2026-12-30 18:001", "at 2026-12-30 18:00"] {
+            XCTAssertNil(Remind.of(s), s)
+        }
+    }
+
+    func testChangesItems() {
+        let body = "Home\n- [ ] Milk ⏰ 2026-12-30 18:00\n- [x] Eggs ⏰ 2026-12-30 19:00"
+        let at = t("2026-12-30 18:00")
+        XCTAssertEqual(Remind.items(body).map(\.text), ["Milk"])
+        XCTAssertEqual(Remind.changeItem(body, text: "Milk", was: at, to: nil, tick: true), "Home\n- [x] Milk\n- [x] Eggs ⏰ 2026-12-30 19:00")
+        XCTAssertNil(Remind.changeItem(body, text: "Milk", was: t("2026-12-30 18:01"), to: nil, tick: false))
+        XCTAssertEqual(Remind.setItem("- [ ] a\n- [ ] b", line: 1, at), "- [ ] a\n- [ ] b ⏰ 2026-12-30 18:00")
+    }
+
+    func testChoicesAreToCome() {
+        XCTAssertEqual(Remind.choices(t("2026-12-29 10:00")).map { Remind.format($0.at) }, ["2026-12-29 18:00", "2026-12-30 08:00", "2027-01-04 08:00"])
+        XCTAssertEqual(Remind.choices(t("2026-12-28 18:00")).map { Remind.format($0.at) }, ["2026-12-29 08:00", "2027-01-04 08:00"])
+    }
+
+    func testAnswersInTheStoreAndPlansAlerts() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = NoteStore(dir: dir, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let at = t("2026-12-30 18:00")
+        let id = store.create(color: "yellow", body: "Home\n- [ ] Milk ⏰ 2026-12-30 18:00\n- [ ] Tea ⏰ 2026-12-30 19:00\n- [ ] Old ⏰ 2026-12-01 19:00")
+        store.setReminder(id, at)
+        XCTAssertEqual(store.note(id)?.reminder, at)
+
+        let plan = Reminders.plan(Reminders.of(store.notes), now: at)
+        XCTAssertEqual(Set(plan.due.map(\.text)), [nil, "Milk"])
+        XCTAssertEqual(plan.later.map(\.text), ["Tea"])
+
+        store.answerReminder(id, text: nil, was: at.addingTimeInterval(60), to: nil, tick: false) // changed elsewhere
+        XCTAssertEqual(store.note(id)?.reminder, at)
+        store.answerReminder(id, text: nil, was: at, to: nil, tick: false)
+        XCTAssertNil(store.note(id)?.reminder)
+        store.answerReminder(id, text: "Milk", was: at, to: nil, tick: true)
+        XCTAssertEqual(store.note(id)?.body.hasPrefix("Home\n- [x] Milk\n"), true)
+    }
+}
+
 /// Markdown on cards and the editor's list rules.
 final class MarkdownTests: XCTestCase {
     func testParsesLines() {
