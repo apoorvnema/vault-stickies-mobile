@@ -1,6 +1,11 @@
 package app.vaultstickies.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -44,13 +49,17 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -96,12 +105,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
+import app.vaultstickies.data.NoteImages
 import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
+import app.vaultstickies.note.Drawing
+import app.vaultstickies.note.Images
 import app.vaultstickies.note.NoteFormat
+import kotlinx.coroutines.CancellationException
 import app.vaultstickies.remind.pickReminder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.collectLatest
@@ -174,6 +188,8 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         if (page != null) days = runCatching { vm.vault.journalDays(page.first) }.getOrDefault(days)
         if (id != null) {
             val n = runCatching { vm.readNote(id) }.getOrNull()
+            // Left before it was read: another screen is showing by now.
+            ensureActive()
             if (n == null && page != null) {
                 // A day without a page yet looks like the journal's latest.
                 val j = runCatching { vm.vault.read(page.first) }.getOrNull()
@@ -239,19 +255,89 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     fun turnTo(day: LocalDate) {
         if (page != null) vm.screen = Screen.Editor(Folders.page(page.first, day))
     }
-    // Left open on today, the journal turns to the new day after midnight.
-    LaunchedEffect(screen.key, loaded) {
-        if (!loaded || page?.second != LocalDate.now()) return@LaunchedEffect
-        while (page.second == LocalDate.now() || (body() to color) != saved) delay(10_000)
-        turnTo(LocalDate.now())
-    }
-
     // Save when the app goes to the background.
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner, screen.key) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP && save(finalize = false) == null) vm.refreshWidgets() }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    // Photos and drawings. [at] is the line they go after.
+    val ctx = LocalContext.current
+    var drawing by remember(screen.key) { mutableStateOf<DrawJob?>(null) }
+    var busy by remember(screen.key) { mutableStateOf(false) }
+    var at by remember(screen.key) { mutableStateOf<Long?>(null) }
+    var camera by remember(screen.key) { mutableStateOf<Uri?>(null) }
+
+    fun insert(files: List<String>) {
+        if (!rawMode) return state.insertImages(files, at)
+        val t = rawText.text.trimEnd()
+        rawText = TextFieldValue((listOf(t).filter { it.isNotEmpty() } + files.map(Images::line)).joinToString("\n") + "\n")
+    }
+    fun addPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        busy = true
+        scope.launch {
+            try {
+                insert(uris.map { NoteImages.add(ctx, vm.vault, it) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                vm.error = e.message ?: "Couldn't add that image."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { addPhotos(it) }
+    val shoot = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> camera?.takeIf { ok }?.let { addPhotos(listOf(it)) } }
+    fun add(what: AddImage) {
+        at = state.focused ?: state.pendingFocus
+        try {
+            when (what) {
+                AddImage.PHOTO -> gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                AddImage.CAMERA -> NoteImages.cameraTarget(ctx).let { camera = it; shoot.launch(it) }
+                AddImage.DRAWING -> drawing = DrawJob(null, null, null)
+            }
+        } catch (_: ActivityNotFoundException) {
+            vm.error = "This phone has no app for that."
+        }
+    }
+    fun openImage(l: EdLine) {
+        val file = l.file ?: return
+        scope.launch {
+            val old = if (Images.isDrawing(file)) runCatching { vm.vault.readImage(file) }.getOrNull()?.let { Drawing.parse(it.toString(Charsets.UTF_8)) } else null
+            if (old != null) drawing = DrawJob(l.key, file, old)
+            else runCatching { NoteImages.viewIntent(ctx, vm.vault, file)?.let(ctx::startActivity) }.onFailure { vm.error = "No app on this phone opened that image." }
+        }
+    }
+    // "Take a note" with a photo or drawing.
+    LaunchedEffect(screen.key, loaded) { if (loaded) screen.add?.let { if (!handle.added) { handle.added = true; add(it) } } }
+
+    // Left open on today, the journal turns to the new day after midnight.
+    LaunchedEffect(screen.key, loaded) {
+        if (!loaded || page?.second != LocalDate.now()) return@LaunchedEffect
+        while (page.second == LocalDate.now() || (body() to color) != saved || drawing != null || busy) delay(10_000)
+        turnTo(LocalDate.now())
+    }
+
+    drawing?.let { job ->
+        DrawScreen(job.start) { svg ->
+            drawing = null
+            if (svg == null) return@DrawScreen
+            scope.launch {
+                try {
+                    val new = if (svg.isEmpty()) null else vm.vault.addImage("Drawing", "svg", svg.toByteArray())
+                    if (job.key != null && job.file != null) state.replaceImage(job.key, job.file, new) else new?.let { insert(listOf(it)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    vm.error = e.message ?: "Couldn't save that drawing."
+                }
+            }
+        }
+        return
     }
 
     BackHandler { if (state.slash != null) state.slash = null else close() }
@@ -345,7 +431,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp).heightIn(min = 300.dp),
                 )
             } else {
-                LineList(state, p, textStyle, scroll, gutter = 26.dp, onSource = { setSource(true) })
+                LineList(state, p, textStyle, scroll, gutter = 26.dp, onSource = { setSource(true) }, onAdd = ::add, onImage = ::openImage)
                 // Tapping below the text puts the cursor at the end.
                 Box(
                     Modifier.fillMaxWidth().heightIn(min = 160.dp)
@@ -354,7 +440,8 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             }
         }
 
-        FormatBar(state, p, rawMode, onSource = { setSource(!rawMode) })
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        FormatBar(state, p, rawMode, onSource = { setSource(!rawMode) }, onAdd = ::add)
         Text(
             if (updated.isNotEmpty()) "Edited $updated" else "",
             color = p.faint, fontSize = 11.sp, textAlign = TextAlign.Center,
@@ -363,9 +450,15 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     }
 }
 
+/** What the add buttons add. */
+enum class AddImage { PHOTO, CAMERA, DRAWING }
+
+/** A drawing on the board: a new one, or the one shown by line [key]. */
+private class DrawJob(val key: Long?, val file: String?, val start: Drawing?)
+
 /** Bold, italic, strike, highlight, code, lists, indent and Markdown source, like the desktop format bar. */
 @Composable
-internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource: () -> Unit) {
+internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource: () -> Unit, onAdd: ((AddImage) -> Unit)? = null) {
     @Composable
     fun TextBtn(label: String, style: TextStyle, onClick: () -> Unit) {
         Box(
@@ -386,6 +479,18 @@ internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource:
         Modifier.fillMaxWidth().background(p.bar).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onAdd != null) {
+            // First, so they are seen without scrolling the bar.
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconBtn(Icons.Outlined.Image, "Add image", enabled = true) { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Take photo") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) }, onClick = { menu = false; onAdd(AddImage.CAMERA) })
+                    DropdownMenuItem(text = { Text("Choose image") }, leadingIcon = { Icon(Icons.Outlined.Image, null) }, onClick = { menu = false; onAdd(AddImage.PHOTO) })
+                }
+            }
+            IconBtn(Icons.Outlined.Draw, "Add drawing", enabled = true) { onAdd(AddImage.DRAWING) }
+        }
         TextBtn("B", TextStyle(fontWeight = FontWeight.Bold)) { state.toggleMark("**") }
         TextBtn("I", TextStyle(fontStyle = FontStyle.Italic)) { state.toggleMark("*") }
         TextBtn("S", TextStyle(textDecoration = TextDecoration.LineThrough)) { state.toggleMark("~~") }
@@ -411,7 +516,7 @@ private fun pickItemReminder(c: Context, state: EditorState, l: EdLine) =
     pickReminder(c, "Remind me of this item", l.remind) { state.setReminder(l, it) }
 
 @Composable
-internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyle, onSource: () -> Unit) {
+internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyle, onSource: () -> Unit, onAdd: ((AddImage) -> Unit)? = null, onImage: (EdLine) -> Unit = {}) {
     when (l.kind) {
         Kind.RULE -> {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
@@ -421,6 +526,10 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                     modifier = Modifier.padding(start = 6.dp).size(18.dp).clickable { state.remove(state.index(l.key)) },
                 )
             }
+            return
+        }
+        Kind.IMAGE -> {
+            NoteImage(l.file.orEmpty(), p, compact = false, onClick = { onImage(l) }, onRemove = { state.remove(state.index(l.key)) })
             return
         }
         Kind.LINK -> {
@@ -523,7 +632,7 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                 ReminderChip(it, p, Modifier.padding(start = INDENT * l.indent.length + 29.dp, bottom = 4.dp), off = l.checked) { pickItemReminder(context, state, l) }
             }
         }
-        val items = if (state.slash?.first == l.key) state.slashItems() else emptyList()
+        val items = if (state.slash?.first == l.key) state.slashItems().filter { onAdd != null || (it != SlashItem.IMAGE && it != SlashItem.DRAWING) } else emptyList()
         DropdownMenu(
             expanded = items.isNotEmpty(),
             onDismissRequest = { state.slash = null },
@@ -537,7 +646,13 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                             Text(item.hint, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(start = 16.dp))
                         }
                     },
-                    onClick = { if (state.applySlash(item)) onSource() },
+                    onClick = { 
+                        if (state.applySlash(item)) when (item) {
+                            SlashItem.IMAGE -> onAdd?.invoke(AddImage.PHOTO)
+                            SlashItem.DRAWING -> onAdd?.invoke(AddImage.DRAWING)
+                            else -> onSource()
+                        }
+                    },
                 )
             }
         }

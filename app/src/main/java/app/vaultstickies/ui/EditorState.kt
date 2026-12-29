@@ -6,10 +6,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import app.vaultstickies.note.Images
 import app.vaultstickies.note.Remind
 import java.time.LocalDateTime
 
-enum class Kind { TEXT, TASK, BULLET, NUMBER, HEADING, RULE, LINK }
+enum class Kind { TEXT, TASK, BULLET, NUMBER, HEADING, RULE, LINK, IMAGE;
+
+    /** A line that is one piece, with no text to put the cursor in. */
+    val isBlock get() = this == RULE || this == LINK || this == IMAGE
+}
 
 /** One line of the editor; mirrors one Markdown line, like the desktop's `<div class="ln">`. */
 class EdLine(
@@ -58,10 +63,13 @@ class EdLine(
             Kind.NUMBER -> "$indent$number$delim ${value.text}"
             Kind.HEADING -> "#".repeat(level) + " " + value.text
             Kind.RULE -> "---"
-            Kind.LINK -> value.text
+            Kind.LINK, Kind.IMAGE -> value.text
             Kind.TEXT -> value.text
         }
     }
+
+    /** The image's file name (for [Kind.IMAGE]). */
+    val file get() = Images.only(raw ?: value.text)
 
     /** The link's url and title (for [Kind.LINK]). */
     fun link(): Pair<String, String> {
@@ -80,6 +88,8 @@ enum class SlashItem(val label: String, val hint: String) {
     NUMBER("Numbered list", "1."),
     TASK("Checklist", "[ ]"),
     RULE("Divider", "---"),
+    IMAGE("Image", "Photo"),
+    DRAWING("Drawing", "Pen"),
     SOURCE("Markdown source", "Edit raw Markdown"),
 }
 
@@ -105,6 +115,7 @@ class EditorState {
 
     private fun parseLine(s: String): EdLine {
         if (LINK_LINE.matches(s)) return mk(Kind.LINK, s, raw = s)
+        if (Images.only(s) != null) return mk(Kind.IMAGE, s, raw = s)
         if (RULE_LINE.matches(s)) return mk(Kind.RULE, "", raw = s)
         TASK_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.TASK, Remind.strip(g[4]), s, g[1], g[2], g[3] != " ").also { l -> l.remind = Remind.of(g[4]) } }
         BULLET_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.BULLET, g[3], s, g[1], g[2]) }
@@ -193,7 +204,7 @@ class EditorState {
     /** Always leave a text line at the end, so you can type after a card or divider. */
     private fun ensureTrailingText() {
         val last = lines.lastOrNull()
-        if (last == null || last.kind == Kind.RULE || last.kind == Kind.LINK) lines.add(mk(Kind.TEXT, ""))
+        if (last == null || last.kind.isBlock) lines.add(mk(Kind.TEXT, ""))
     }
 
     private fun insertAfter(i: Int, l: EdLine): EdLine {
@@ -313,7 +324,7 @@ class EditorState {
         return SlashItem.entries.filter { it.label.lowercase().contains(q) }
     }
 
-    /** Applies a slash-menu choice; returns true for "Markdown source". */
+    /** Applies a slash-menu choice; returns true for one the screen carries out (Markdown source, an image, a drawing). */
     fun applySlash(item: SlashItem): Boolean = change { slashChosen(item) }
 
     private fun slashChosen(item: SlashItem): Boolean {
@@ -323,6 +334,7 @@ class EditorState {
         l.value = TextFieldValue(""); l.raw = null
         when (item) {
             SlashItem.SOURCE -> return true
+            SlashItem.IMAGE, SlashItem.DRAWING -> { focus(l, 0); return true }
             SlashItem.RULE -> {
                 l.kind = Kind.RULE; l.raw = "---"
                 val next = lines.getOrNull(i + 1)
@@ -351,7 +363,7 @@ class EditorState {
         }
         if (i == 0) return false
         val prev = lines[i - 1]
-        if (prev.kind == Kind.RULE || prev.kind == Kind.LINK) {
+        if (prev.kind.isBlock) {
             lines.removeAt(i - 1) // remove the card or divider above in one go
             return true
         }
@@ -432,10 +444,30 @@ class EditorState {
         lines.removeAt(i)
         ensureTrailingText()
         val f = lines[(i - 1).coerceAtLeast(0)]
-        if (f.kind != Kind.RULE && f.kind != Kind.LINK) focus(f)
+        if (!f.kind.isBlock) focus(f)
     }
 
-    private fun target(): EdLine? = lines.getOrNull(index(focused))?.takeIf { it.kind != Kind.RULE && it.kind != Kind.LINK }
+    /** Adds lines that show images after the line [at] (the last one if null), in its place when it is empty. */
+    fun insertImages(files: List<String>, at: Long? = null) = change {
+        if (files.isEmpty() || lines.isEmpty()) return@change
+        var i = index(at).takeIf { it >= 0 } ?: lines.lastIndex
+        if (lines[i].kind == Kind.TEXT && lines[i].text.isBlank()) lines.removeAt(i--)
+        for (f in files) Images.line(f).let { lines.add(++i, mk(Kind.IMAGE, it, raw = it)) }
+        val next = lines.getOrNull(i + 1)
+        if (next != null && next.kind == Kind.TEXT) focus(next, 0) else focus(insertAfter(i, mk(Kind.TEXT, "")))
+    }
+
+    /** Shows the changed drawing [new] where [old] was; a null [new] removes it. */
+    fun replaceImage(key: Long, old: String, new: String?) {
+        // The note may have been loaded again meanwhile, which gives lines new keys.
+        val i = index(key).takeIf { it >= 0 } ?: lines.indexOfFirst { it.kind == Kind.IMAGE && it.file == old }
+        if (new == null) return remove(i)
+        if (i < 0) return insertImages(listOf(new))
+        val raw = Images.line(new)
+        lines[i] = mk(Kind.IMAGE, raw, raw = raw)
+    }
+
+    private fun target(): EdLine? = lines.getOrNull(index(focused))?.takeIf { !it.kind.isBlock }
 
     /** Turns the focused line into [kind] or back to text (the format bar's list buttons). */
     fun toggleKind(kind: Kind) = change { switchKind(kind) }

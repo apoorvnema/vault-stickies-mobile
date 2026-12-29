@@ -108,7 +108,7 @@ private class RowDrag(private val state: EditorState, private val scroll: Scroll
  * cursor is in them.
  */
 @Composable
-internal fun LineList(state: EditorState, p: Paper, style: TextStyle, scroll: ScrollState, gutter: Dp, onSource: () -> Unit) {
+internal fun LineList(state: EditorState, p: Paper, style: TextStyle, scroll: ScrollState, gutter: Dp, onSource: () -> Unit, onAdd: ((AddImage) -> Unit)? = null, onImage: (EdLine) -> Unit = {}) {
     val drag = remember(state) { RowDrag(state, scroll) }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -147,7 +147,7 @@ internal fun LineList(state: EditorState, p: Paper, style: TextStyle, scroll: Sc
                         }
                         .background(if (up) p.bar else Color.Transparent),
                 ) {
-                    val shown = state.movable(l) && (l.kind == Kind.TASK || state.focused == l.key || l.kind == Kind.LINK || up)
+                    val shown = state.movable(l) && (l.kind == Kind.TASK || state.focused == l.key || l.kind == Kind.LINK || l.kind == Kind.IMAGE || up)
                     Box(
                         Modifier.width(gutter).height(27.dp).then(
                             if (!shown) Modifier else Modifier
@@ -177,7 +177,7 @@ internal fun LineList(state: EditorState, p: Paper, style: TextStyle, scroll: Sc
                     ) {
                         if (shown) Icon(Icons.Filled.DragIndicator, "Drag to move", tint = p.faint.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
                     }
-                    Box(Modifier.weight(1f)) { LineEditor(state, l, p, style, onSource) }
+                    Box(Modifier.weight(1f)) { LineEditor(state, l, p, style, onSource, onAdd, onImage) }
                 }
             }
         }

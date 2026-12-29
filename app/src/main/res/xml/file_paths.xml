@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Downloaded updates, shared with the system installer. -->
+<!-- Downloaded updates, shared with the system installer; photos from the camera app or shown in another app. -->
 <paths>
+    <cache-path name="images" path="images/" />
     <cache-path name="updates" path="updates/" />
 </paths>

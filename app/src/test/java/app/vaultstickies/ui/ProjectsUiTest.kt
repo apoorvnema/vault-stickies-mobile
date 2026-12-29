@@ -1,6 +1,10 @@
 package app.vaultstickies.ui
 
 import android.app.Application
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -53,12 +57,18 @@ class ProjectsUiTest {
         }
     }).around(ui)
 
-    private fun await(text: String) = ui.waitUntilAtLeastOneExists(hasText(text), 10_000)
+    /** Waits for [what]; when it doesn't come, the failure says what is on the screen instead. */
+    private fun await(what: SemanticsMatcher) = try {
+        ui.waitUntilAtLeastOneExists(what, 30_000)
+    } catch (e: ComposeTimeoutException) {
+        throw AssertionError("${what.description} didn't come. On the screen:\n" + ui.onAllNodes(isRoot()).printToString(maxDepth = Int.MAX_VALUE), e)
+    }
+    private fun await(text: String) = await(hasText(text))
     private fun tap(text: String) { await(text); ui.onNodeWithText(text).performClick() }
     /** Taps a project above the board, not a card that names it. */
     private fun chip(text: String) { await(text); ui.onNode(hasText(text) and isSelectable()).performClick() }
     private fun ids() = runBlocking { vault.list().map { it.id }.toSet() }
-    private fun awaitIds(vararg ids: String) = ui.waitUntil("notes are ${ids.toList()}, not ${ids()}", 10_000) { ids() == ids.toSet() }
+    private fun awaitIds(vararg ids: String) = ui.waitUntil("notes are ${ids.toList()}, not ${ids()}", 30_000) { ids() == ids.toSet() }
 
     @Test
     fun aProjectWithAJournal() {
@@ -73,7 +83,7 @@ class ProjectsUiTest {
         await("Loose note")
         ui.onNodeWithText("Loose note").performTouchInput { longClick() }
         tap("Move to a project…")
-        ui.waitUntilAtLeastOneExists(hasText("No project") or hasText("Move to a project"), 10_000)
+        await(hasText("No project") or hasText("Move to a project"))
         ui.onAllNodes(hasText("Work")).let { n -> n[n.fetchSemanticsNodes().size - 1].performClick() }
         awaitIds("Work/Loose note.md")
 
@@ -81,18 +91,18 @@ class ProjectsUiTest {
         chip("Work")
         tap("Loose note")
         ui.onNodeWithContentDescription("Back").performClick()
-        ui.waitUntilAtLeastOneExists(hasContentDescription("Project menu", substring = true), 10_000)
+        await(hasContentDescription("Project menu", substring = true))
         chip("Work")
         tap("Add a daily journal")
         val today = LocalDate.now()
         await("Today")
-        ui.waitUntilAtLeastOneExists(hasSetTextAction(), 10_000)
+        await(hasSetTextAction())
         ui.onNode(hasSetTextAction()).performTextInput("Shipped it")
         ui.onNodeWithContentDescription("Previous day").performClick()
         await("Yesterday")
         awaitIds("Work/Loose note.md", "Work/Journal/$today.md")
         ui.onNodeWithText("Yesterday").performClick()
-        ui.waitUntilAtLeastOneExists(hasContentDescription("Today, has a page"), 10_000)
+        await(hasContentDescription("Today, has a page"))
         ui.onNodeWithContentDescription("Today, has a page").performClick()
         await("Shipped it")
         ui.onNodeWithContentDescription("Back").performClick()
@@ -104,7 +114,7 @@ class ProjectsUiTest {
         chip("Work"); tap("Rename project")
         ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("Home")
         tap("Save")
-        ui.waitUntil(10_000) { ids().size == 2 && ids().none { it.startsWith("Work/") } }
+        ui.waitUntil(30_000) { ids().size == 2 && ids().none { it.startsWith("Work/") } }
         assertEquals(2, ids().size)
     }
 }

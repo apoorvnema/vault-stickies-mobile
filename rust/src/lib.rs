@@ -87,6 +87,9 @@ pub trait NoteFolder: Send + Sync {
     fn stat(&self, name: String) -> Option<LocalFile>;
     /// False when only the top level is used, as for a whole Obsidian vault.
     fn subfolders(&self) -> bool;
+    /// True when `list` has the photos and drawings in `attachments/` too. One
+    /// that syncs them without listing them would make them look deleted.
+    fn images(&self) -> bool;
 }
 
 struct ForeignStore(Arc<dyn NoteFolder>);
@@ -123,6 +126,9 @@ impl LocalStore for ForeignStore {
     }
     fn subfolders(&self) -> bool {
         self.0.subfolders()
+    }
+    fn images(&self) -> bool {
+        self.0.images()
     }
 }
 
@@ -284,8 +290,9 @@ fn result(r: SyncReport) -> SyncResult {
     if !r.conflicts.is_empty() {
         parts.push(format!("Kept both versions of a note edited in two places: {}", r.conflicts.join(", ")));
     }
-    if !r.trashed_local.is_empty() {
-        parts.push(format!("Moved to Trash (deleted on another device): {}", r.trashed_local.join(", ")));
+    let trashed = r.trashed_notes();
+    if !trashed.is_empty() {
+        parts.push(format!("Moved to Trash (deleted on another device): {}", trashed.join(", ")));
     }
     SyncResult {
         changed_local: r.changed_local(),
@@ -534,6 +541,9 @@ mod tests {
             Ok(())
         }
         fn subfolders(&self) -> bool {
+            true
+        }
+        fn images(&self) -> bool {
             true
         }
         fn stat(&self, name: String) -> Option<LocalFile> {

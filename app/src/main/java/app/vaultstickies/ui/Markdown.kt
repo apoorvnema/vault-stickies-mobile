@@ -12,6 +12,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import app.vaultstickies.note.Images
 
 /** One rendered line of a note body. */
 sealed interface MdLine {
@@ -21,6 +22,8 @@ sealed interface MdLine {
     data class Numbered(override val index: Int, val indent: Int, val number: Int, val delim: String, val text: String) : MdLine
     data class Heading(override val index: Int, val level: Int, val text: String) : MdLine
     data class Link(override val index: Int, val title: String, val url: String) : MdLine
+    /** A photo or drawing, by its file name. */
+    data class Image(override val index: Int, val file: String) : MdLine
     data class Rule(override val index: Int) : MdLine
     data class Blank(override val index: Int) : MdLine
     data class Text(override val index: Int, val text: String) : MdLine
@@ -55,6 +58,7 @@ private fun parseLines(body: String): List<MdLine> = body.split("\n").mapIndexed
         return@mapIndexed MdLine.Link(i, it.groupValues[1], url)
     }
     HEADING_LINE.matchEntire(ln)?.let { return@mapIndexed MdLine.Heading(i, it.groupValues[1].length, it.groupValues[2]) }
+    Images.only(ln)?.let { return@mapIndexed MdLine.Image(i, it) }
     when {
         RULE_LINE.matches(ln) -> MdLine.Rule(i)
         ln.isBlank() -> MdLine.Blank(i)

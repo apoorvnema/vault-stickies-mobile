@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -40,8 +41,10 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import app.vaultstickies.ConfigureActivity
 import app.vaultstickies.MainActivity
+import app.vaultstickies.data.NoteImages
 import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
+import app.vaultstickies.ui.MdLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,10 +52,26 @@ import kotlinx.coroutines.withContext
 /** What a widget shows: notes, one note, or why there are none. */
 sealed interface WidgetData {
     /** [sync] is the "Synced 5 min ago" line, when the vault has a sync report. */
-    data class Notes(val notes: WidgetFit.Tiles, val sync: String? = null) : WidgetData
-    data class One(val id: String, val color: String, val lines: WidgetFit.Lines) : WidgetData
+    data class Notes(val notes: WidgetFit.Tiles, val sync: String? = null, val pics: Pics = Pics.NONE) : WidgetData
+    data class One(val id: String, val color: String, val lines: WidgetFit.Lines, val pics: Pics = Pics.NONE) : WidgetData
     data class Message(val text: String) : WidgetData
 }
+
+/** The images a widget shows, as small JPEG files. A file never changes, so two are the same when they have the same names. */
+class Pics(val byFile: Map<String, ByteArray>) {
+    override fun equals(other: Any?) = other is Pics && other.byFile.keys == byFile.keys
+    override fun hashCode() = byFile.keys.hashCode()
+
+    companion object {
+        val NONE = Pics(emptyMap())
+
+        suspend fun of(vault: Vault, lines: List<MdLine>) = Pics(buildMap {
+            for (f in lines.filterIsInstance<MdLine.Image>().map { it.file }.distinct()) NoteImages.forWidget(vault, f)?.let { put(f, it) }
+        })
+    }
+}
+
+val LocalPics = staticCompositionLocalOf { Pics.NONE }
 
 private const val NO_FOLDER = "Open Vault Stickies to choose where notes are kept."
 
@@ -111,7 +130,7 @@ abstract class StickyWidget : GlanceAppWidget() {
             val data by produceState(first, choice, rev) {
                 if (choice != firstChoice || rev != firstRev) value = loadNow(context, choice)
             }
-            CompositionLocalProvider(LocalWidgetTheme provides Widgets.theme(context)) { Content(context, data, choice, configure) }
+            CompositionLocalProvider(LocalWidgetTheme provides Widgets.theme(context), LocalPics provides ((data as? WidgetData.Notes)?.pics ?: (data as? WidgetData.One)?.pics ?: Pics.NONE)) { Content(context, data, choice, configure) }
             val content = content(context, data, choice)
             SideEffect { Widgets.setShown(context, appWidgetId, content) }
         }
@@ -135,7 +154,8 @@ class NotesWidget : StickyWidget() {
     override suspend fun load(vault: Vault, choice: String?): WidgetData {
         val filter = Widgets.Filter.of(choice)
         val project = Widgets.projectOf(choice)
-        return WidgetData.Notes(WidgetFit.tiles(vault.board().notes.filter { filter.keep(it) && Folders.isIn(it.id, project) }), vault.syncStatus()?.text(System.currentTimeMillis()))
+        val tiles = WidgetFit.tiles(vault.board().notes.filter { filter.keep(it) && Folders.isIn(it.id, project) })
+        return WidgetData.Notes(tiles, vault.syncStatus()?.text(System.currentTimeMillis()), Pics.of(vault, tiles.tiles.flatMap { it.lines }))
     }
 
     @Composable
@@ -215,7 +235,8 @@ class SingleNoteWidget : StickyWidget() {
     override suspend fun load(vault: Vault, choice: String?): WidgetData {
         if (choice == null) return WidgetData.Message("Tap to choose a note.")
         val n = vault.read(choice) ?: return WidgetData.Message("This note was moved or deleted. Tap to choose another.")
-        return WidgetData.One(n.id, n.color, WidgetFit.lines(n.body))
+        val lines = WidgetFit.lines(n.body)
+        return WidgetData.One(n.id, n.color, lines, Pics.of(vault, lines.lines))
     }
 
     @Composable
