@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_NOTE_ID = "note_id"
         const val EXTRA_NEW = "new_note"
+        /** The project a new note goes into. */
+        const val EXTRA_FOLDER = "folder"
         /** Opened from a reminder's alert, which stops it. */
         const val EXTRA_REMINDED = "reminded"
         const val EXTRA_CHECKLIST = "new_checklist"
@@ -101,7 +103,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_REMINDED, false)) Reminders.from(intent)?.let { vm.stopReminder(it) }
         when {
             id != null -> vm.screen = Screen.Editor(id)
-            intent.getBooleanExtra(EXTRA_NEW, false) -> vm.screen = Screen.Editor(null, checklist = intent.getBooleanExtra(EXTRA_CHECKLIST, false))
+            intent.getBooleanExtra(EXTRA_NEW, false) -> vm.screen = Screen.Editor(null, checklist = intent.getBooleanExtra(EXTRA_CHECKLIST, false), folder = intent.getStringExtra(EXTRA_FOLDER).orEmpty())
             // Like the desktop app, links open floating stickies.
             else -> when (val link = intent.dataString?.let(DeepLink::parse)) {
                 DeepLink.Board -> { vm.screen = Screen.Notes; vm.loadSync() } // also where Obsidian returns after a sync
@@ -123,7 +125,7 @@ class MainActivity : ComponentActivity() {
             else Toast.makeText(this, "Notifications are off, so reminders can't alert you on this phone.", Toast.LENGTH_LONG).show()
         }
         LaunchedEffect(vm.notes) {
-            if (asked || Build.VERSION.SDK_INT < 33 || Reminders.allowed(this@MainActivity) || Reminders.of(vm.notes).isEmpty()) return@LaunchedEffect
+            if (asked || Build.VERSION.SDK_INT < 33 || Reminders.allowed(this@MainActivity) || Reminders.of(vm.notes.flatMap { it.pages ?: listOf(it) }).isEmpty()) return@LaunchedEffect
             asked = true
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }

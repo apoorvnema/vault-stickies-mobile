@@ -25,7 +25,9 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.DropdownMenu
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,6 +68,8 @@ class CardActions(
     val onRemind: (LocalDateTime?) -> Unit,
     /** The long-press menu; the board opens it when a long press ends without a drag. */
     val onFloat: (() -> Unit)? = null,
+    /** Moves the note to another project; null where that isn't possible. */
+    val onMove: (() -> Unit)? = null,
     val menuOpen: Boolean = false,
     val onMenu: (Boolean) -> Unit = {},
 )
@@ -74,7 +79,7 @@ class CardActions(
  * right here by their checkbox (a tap on the text opens the note), the pin toggles pinning, and a long press opens colors and Delete.
  */
 @Composable
-fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String) -> Unit, modifier: Modifier = Modifier, actions: CardActions? = null) {
+fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String) -> Unit, modifier: Modifier = Modifier, actions: CardActions? = null, project: String = "") {
     val p = paperOf(note.color)
     val shape = RoundedCornerShape(12.dp)
     var ownMenu by remember { mutableStateOf(false) }
@@ -91,8 +96,14 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                 .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val journal = journalLabel(note)
+            val unwritten = note.pages?.isEmpty() == true
+            if (journal != null) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 22.dp, bottom = 2.dp)) {
+                Icon(Icons.Outlined.Book, null, tint = p.faint, modifier = Modifier.size(14.dp))
+                Text(journal, color = p.faint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(start = 5.dp))
+            }
             val lines = shownLines(note.body).dropWhile { it is MdLine.Blank }
-            if (lines.isEmpty()) Text("Empty note", color = p.faint, fontSize = 14.sp)
+            if (lines.isEmpty()) Text(if (unwritten) "Tap to write today's page" else "Empty note", color = p.faint, fontSize = 14.sp)
             val maxPx = with(androidx.compose.ui.platform.LocalDensity.current) { MAX_BODY.roundToPx() }
             var clipped by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxWidth().heightIn(max = MAX_BODY).clipToBounds()) {
@@ -103,7 +114,7 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     lines.take(MAX_LINES).forEachIndexed { i, l ->
-                        Box(Modifier.padding(end = if (i == 0 && actions != null) 22.dp else 0.dp)) { MdLineView(l, p, compact = true, onText = onOpen, onToggle = onToggle) }
+                        Box(Modifier.padding(end = if (i == 0 && actions != null && journal == null) 22.dp else 0.dp)) { MdLineView(l, p, compact = true, onText = onOpen, onToggle = onToggle) }
                     }
                 }
                 if (clipped) {
@@ -114,12 +125,16 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                 }
             }
             note.reminder?.let { ReminderChip(it, p, Modifier.padding(top = 4.dp)) }
+            if (project.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Icon(Icons.Outlined.Folder, "Project", tint = p.faint, modifier = Modifier.size(12.dp))
+                Text(project, color = p.faint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
+            }
             if (note.updated.isNotEmpty()) {
                 Text(note.updated, color = p.faint, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
             }
         }
         if (actions != null) {
-            Icon(
+            if (note.pages?.isEmpty() != true) Icon(
                 if (note.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                 if (note.pinned) "Unpin" else "Pin note",
                 tint = if (note.pinned) p.ink else p.faint,
@@ -127,7 +142,9 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                     .clickable { actions.onPin(!note.pinned) }.padding(7.dp),
             )
             DropdownMenu(expanded = menu, onDismissRequest = { setMenu(false) }) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // An empty journal has no page yet to color, pin or remind of.
+                val written = note.pages?.isEmpty() != true
+                if (written) Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoteFormat.COLORS.forEach { c ->
                         Box(
                             Modifier.size(28.dp).clip(CircleShape).background(paperOf(c).swatch)
@@ -136,13 +153,13 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                         )
                     }
                 }
-                DropdownMenuItem(
+                if (written) DropdownMenuItem(
                     text = { Text(if (note.pinned) "Unpin" else "Pin") },
                     leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                     onClick = { setMenu(false); actions.onPin(!note.pinned) },
                 )
                 val context = LocalContext.current
-                DropdownMenuItem(
+                if (written) DropdownMenuItem(
                     text = { Text("Remind me…") },
                     leadingIcon = { Icon(Icons.Outlined.AddAlert, null) },
                     onClick = { setMenu(false); pickReminder(context, "Remind me of this note", note.reminder, actions.onRemind) },
@@ -154,8 +171,15 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                         onClick = { setMenu(false); f() },
                     )
                 }
+                actions.onMove?.let { f ->
+                    DropdownMenuItem(
+                        text = { Text("Move to a project…") },
+                        leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                        onClick = { setMenu(false); f() },
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("Delete note") },
+                    text = { Text(if (note.pages != null) "Delete journal" else "Delete note") },
                     leadingIcon = { Icon(Icons.Outlined.Delete, null) },
                     onClick = { setMenu(false); actions.onDelete() },
                 )

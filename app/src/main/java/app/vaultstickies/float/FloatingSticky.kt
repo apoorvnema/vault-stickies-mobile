@@ -53,14 +53,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.vaultstickies.data.Folders
 import app.vaultstickies.note.NoteFormat
 import app.vaultstickies.ui.FormatBar
 import app.vaultstickies.ui.LineList
 import app.vaultstickies.ui.ReminderChip
+import app.vaultstickies.ui.JournalBar
 import app.vaultstickies.ui.Paper
 import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import java.time.LocalDate
 
 /** A floating sticky: title bar (drag to move, double-tap to roll up), live editor, resize grip. */
 @Composable
@@ -86,6 +89,13 @@ internal fun FloatingSticky(s: StickyService.Sticky) {
         Bar(s, p, onMenu = { menu = !menu })
         if (s.collapsed) return@Column
         if (menu) Menu(s, p, close = { menu = false })
+        if (s.journal != null) {
+            JournalBar(s.day, s.days, p, onCalendar = { s.loadDays() }, onDay = { s.goToDay(it) })
+            LaunchedEffect(s.day) {
+                val opened = LocalDate.now()
+                while (true) { delay(10_000); s.checkMidnight(opened) }
+            }
+        }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
@@ -147,9 +157,9 @@ private fun Bar(s: StickyService.Sticky, p: Paper, onMenu: () -> Unit) {
             },
             contentAlignment = Alignment.CenterStart,
         ) {
-            val title = NoteFormat.titleOf(s.body(), "")
+            val title = if (s.journal != null) Folders.JOURNAL else NoteFormat.titleOf(s.body(), "")
             Text(
-                title.ifEmpty { if (s.id == null) "New sticky" else NoteFormat.stem(s.id!!) },
+                title.ifEmpty { if (s.id == null) "New sticky" else NoteFormat.stem(Folders.fileOf(s.id!!)) },
                 color = p.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -183,7 +193,7 @@ private fun Menu(s: StickyService.Sticky, p: Paper, close: () -> Unit) {
         }
         MenuRow(Icons.Outlined.AddAlert, "Remind me…", p) { close(); s.askReminder() }
         MenuRow(Icons.AutoMirrored.Outlined.List, "Notes list", p) { close(); s.openApp() }
-        MenuRow(Icons.Outlined.Delete, "Delete note", p) { close(); s.delete() }
+        MenuRow(Icons.Outlined.Delete, if (s.journal != null) "Delete this day" else "Delete note", p) { close(); s.delete() }
     }
 }
 

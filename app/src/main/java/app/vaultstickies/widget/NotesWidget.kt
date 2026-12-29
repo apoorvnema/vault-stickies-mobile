@@ -40,6 +40,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import app.vaultstickies.ConfigureActivity
 import app.vaultstickies.MainActivity
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -133,23 +134,25 @@ class NotesWidget : StickyWidget() {
 
     override suspend fun load(vault: Vault, choice: String?): WidgetData {
         val filter = Widgets.Filter.of(choice)
-        return WidgetData.Notes(WidgetFit.tiles(vault.list().filter(filter::keep)), vault.syncStatus()?.text(System.currentTimeMillis()))
+        val project = Widgets.projectOf(choice)
+        return WidgetData.Notes(WidgetFit.tiles(vault.board().notes.filter { filter.keep(it) && Folders.isIn(it.id, project) }), vault.syncStatus()?.text(System.currentTimeMillis()))
     }
 
     @Composable
     override fun Content(context: Context, data: WidgetData, choice: String?, configure: Intent) {
         val filter = Widgets.Filter.of(choice)
+        val project = Widgets.projectOf(choice)
         val board = actionStartActivity(Widgets.openBoard(context))
         // A tap on empty space (borders, gaps, below the notes) opens the board.
         Column(
             GlanceModifier.fillMaxSize().appWidgetBackground().background(widgetFrame(LocalWidgetTheme.current).background)
                 .clickable(board),
         ) {
-            WidgetHeader(context, filter.title, onTitle = configure, subtitle = (data as? WidgetData.Notes)?.sync)
+            WidgetHeader(context, if (project.isEmpty()) filter.title else Folders.label(project), onTitle = configure, subtitle = (data as? WidgetData.Notes)?.sync, project = project)
             when (data) {
                 is WidgetData.Message -> MessageBox(data.text, GlanceModifier.clickable(actionStartActivity(Intent(context, MainActivity::class.java))))
                 is WidgetData.Notes -> if (data.notes.tiles.isEmpty()) {
-                    MessageBox(filter.empty, GlanceModifier.clickable(board))
+                    MessageBox(if (project.isEmpty()) filter.empty else "No notes in this project.", GlanceModifier.clickable(board))
                 } else LazyColumn(GlanceModifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
                     items(data.notes.tiles, itemId = { it.id.hashCode().toLong() }) { n ->
                         Box(GlanceModifier.fillMaxWidth().padding(bottom = 6.dp).clickable(board)) { NoteTile(context, n) }
@@ -193,6 +196,7 @@ fun NoteTile(context: Context, n: WidgetFit.Tile) {
             .clickable(actionStartActivity(Widgets.openNote(context, n.id))),
     ) {
         if (n.pinned) Text("📌 Pinned", style = TextStyle(color = p.faint, fontSize = 10.sp))
+        n.journal?.let { Text(it, style = TextStyle(color = p.faint, fontSize = 11.sp)) }
         if (n.lines.isEmpty()) Text("Empty note", style = TextStyle(color = p.faint, fontSize = 13.sp))
         n.lines.forEach { WidgetLine(n.id, it, p) }
         if (n.more) Text("…", style = TextStyle(color = p.faint, fontSize = 13.sp))

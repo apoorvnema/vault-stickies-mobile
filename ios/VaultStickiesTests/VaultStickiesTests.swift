@@ -74,6 +74,106 @@ final class NoteStoreTests: XCTestCase {
         try f.trash(name: "From sync.md")
         XCTAssertNil(f.stat(name: "From sync.md"))
     }
+
+    func testNotesInFolders() throws {
+        let f = FileFolder(dir)
+        XCTAssertTrue(f.subfolders())
+        XCTAssertEqual(try f.write(name: "A/B/Deep.md", data: Data("Deep".utf8)).name, "A/B/Deep.md")
+        let id = store.create(color: "blue", body: "Plan", folder: "A")
+        XCTAssertEqual(id, "A/Plan.md")
+        XCTAssertEqual(Set(store.notes.map(\.id)), ["A/B/Deep.md", "A/Plan.md"])
+        XCTAssertEqual(Set(try f.list().map(\.name)), ["A/B/Deep.md", "A/Plan.md"])
+
+        // The trash keeps the folder, and a restored note goes back into it.
+        XCTAssertEqual(store.delete(id), "A/Plan.md")
+        XCTAssertEqual(store.trash.map(\.id), ["A/Plan.md"])
+        XCTAssertEqual(store.restore("A/Plan.md"), "A/Plan.md")
+
+        // Folders the sync leaves empty go away; a moved note leaves no copy in the trash.
+        try f.remove(name: "A/B/Deep.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("A/B").path))
+        XCTAssertTrue(store.trash.isEmpty)
+    }
+
+    func testDaysAndPages() {
+        XCTAssertEqual(Folders.pageOf("P/Journal/2026-12-29.md")?.journal, "P/Journal/")
+        XCTAssertEqual(Folders.pageOf("journal/2026-12-29.md")?.day, "2026-12-29")
+        for id in ["2026-12-29.md", "P/2026-12-29.md", "Journal/2026-13-29.md", "Journal/2026-12-29 2.md", "Journal/Ideas.md", "Journal/"] {
+            XCTAssertNil(Folders.pageOf(id), id)
+        }
+        XCTAssertEqual(Day.add(1, to: "2026-12-31"), "2027-01-01")
+        XCTAssertEqual(Day.label("2026-12-28", today: "2026-12-29"), "Yesterday")
+        XCTAssertEqual(Folders.moved("A/x.md", from: "A", to: "B"), "B/x.md")
+        XCTAssertEqual(Folders.moved("AB/x.md", from: "A", to: "B"), "AB/x.md")
+    }
+
+    func testProjects() throws {
+        let top = store.create(color: "yellow", body: "Top")
+        XCTAssertEqual(try store.createProject(" Home "), "Home")
+        XCTAssertEqual(store.projects, ["Home"])
+        for bad in ["", "home", "journal", "Attachments"] { XCTAssertThrowsError(try store.createProject(bad), bad) }
+        XCTAssertEqual(try store.move(top, toProject: "Home"), "Home/Top.md")
+        XCTAssertEqual(try store.renameProject("Home", "HOME"), "HOME")
+        XCTAssertEqual(try store.renameProject("HOME", "House"), "House")
+        XCTAssertEqual(store.board.map(\.id), ["House/Top.md"])
+
+        store.deleteFolder("House")
+        XCTAssertEqual(store.projects, [])
+        XCTAssertEqual(store.trash.count, 1)
+        store.undoDelete()
+        XCTAssertEqual(store.board.map(\.id), ["House/Top.md"])
+
+        // An empty one comes back too.
+        try store.createProject("Empty")
+        store.deleteFolder("Empty")
+        XCTAssertEqual(store.projects, ["House"])
+        store.undoDelete()
+        XCTAssertEqual(store.projects, ["Empty", "House"])
+    }
+
+    func testAJournalIsOneNoteWithPages() throws {
+        let j = try store.createJournal(in: "Work")
+        XCTAssertEqual(j, "Work/Journal/")
+        XCTAssertEqual(try store.createJournal(in: "Work"), j)
+        XCTAssertEqual(store.board.first?.pages, [])
+
+        let a = Folders.page(j, "2026-12-28"), b = Folders.page(j, "2026-12-29")
+        // Looking at a day doesn't make a page.
+        store.savePage(a, body: "", color: "blue", pinned: false, reminder: nil, finalize: true)
+        XCTAssertNil(store.note(a))
+        store.savePage(a, body: "- [ ] old", color: "blue", pinned: true, reminder: nil)
+        XCTAssertEqual(store.note(a)?.pinned, true)
+        store.savePage(b, body: "new", color: "pink", pinned: false, reminder: nil, finalize: true)
+
+        XCTAssertEqual(store.board.map(\.id), [j])
+        XCTAssertEqual(store.board.first?.pages?.map(\.id), [b, a])
+        XCTAssertEqual(store.board.first?.body, "new")
+        XCTAssertEqual(store.notes.count, 2)
+        XCTAssertEqual(store.journalDays(j), ["2026-12-28", "2026-12-29"])
+        store.setColor(j, "green")
+        XCTAssertEqual(store.note(b)?.color, "green")
+        XCTAssertEqual(store.note(a)?.color, "blue")
+
+        // An emptied page goes away.
+        store.savePage(b, body: "", color: "green", pinned: false, reminder: nil, finalize: true)
+        XCTAssertNil(store.note(b))
+        XCTAssertEqual(store.note(j)?.body, "- [ ] old")
+
+        store.deleteFolder(j)
+        XCTAssertTrue(store.board.isEmpty)
+        store.undoDelete()
+        XCTAssertEqual(store.note(a)?.body, "- [ ] old")
+    }
+
+    func testAWholeVaultKeepsItsFoldersToItself() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir.appendingPathComponent("Other"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: dir.appendingPathComponent("Other/Private.md"))
+        let f = FileFolder(dir)
+        XCTAssertFalse(f.subfolders())
+        XCTAssertTrue(try f.list().isEmpty)
+    }
 }
 
 /// The Rust engine is linked and answers.
@@ -201,7 +301,7 @@ final class BoardTests: XCTestCase {
     func testUndoDelete() {
         let id = store.save(store.create(color: "pink", body: ""), body: "Keep me", color: nil, finalize: true)
         store.delete(id)
-        XCTAssertEqual(store.lastTrashed?.title, "Keep me")
+        XCTAssertEqual(store.lastTrashed?.title, "\"Keep me\"")
         XCTAssertTrue(store.notes.isEmpty)
         store.undoDelete()
         XCTAssertEqual(store.notes.map(\.id), ["Keep me.md"])
@@ -252,6 +352,9 @@ final class LinkTests: XCTestCase {
         let r = AppRouter()
         r.open(URL(string: "vaultstickies://open?note=My%20Note")!, store: store)
         XCTAssertEqual(r.editing, id)
+        let inProject = store.create(color: "yellow", body: "Plan", folder: "Work")
+        r.open(URL(string: "vaultstickies://open?note=Sticky/Work/Plan")!, store: store)
+        XCTAssertEqual(r.editing, inProject)
         r.open(URL(string: "vaultstickies://board")!, store: store)
         XCTAssertNil(r.editing)
         r.open(URL(string: "vaultstickies://new")!, store: store)
