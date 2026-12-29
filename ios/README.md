@@ -14,8 +14,9 @@ re-sign.
 
 1. **Get the app.** Download `VaultStickies-<version>.ipa` from
    [Releases](https://github.com/apoorvnema/vault-stickies-mobile/releases/latest).
-   For an untagged build: on the
-   [Build workflow runs](https://github.com/apoorvnema/vault-stickies-mobile/actions/workflows/android.yml),
+   It is added separately, so the newest release may not have it yet. For another
+   build: on the
+   [iPhone app workflow runs](https://github.com/apoorvnema/vault-stickies-mobile/actions/workflows/ios.yml),
    open the newest green run, then download `Vault-Stickies-iOS` and unzip it.
 2. **Install Sideloadly** on your Windows PC or Mac from
    [sideloadly.io](https://sideloadly.io). On Windows, also install iTunes and iCloud
@@ -99,9 +100,13 @@ open VaultStickies.xcodeproj
 ```
 
 In Xcode, pick your team under **Signing & Capabilities** (a free Apple ID
-works), plug in the phone and press Run. CI (the `ios` job in `.github/workflows/android.yml`)
-does the same on GitHub's macOS runners. It runs the unit tests on a simulator
-and makes the unsigned `.ipa`.
+works), plug in the phone and press Run.
+
+The **iPhone app** workflow (`.github/workflows/ios.yml`) builds on GitHub's
+macOS runners: it runs the unit tests on a simulator and makes the unsigned
+`.ipa`. It only runs when started by hand (Actions › **iPhone app** › **Run
+workflow**), so pull requests are not built for iPhone. Give it a version to add
+the `.ipa` to that release, or leave it empty to only test and build a branch.
 
 ## Code map
 
