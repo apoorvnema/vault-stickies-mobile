@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 data class Note(
@@ -26,7 +27,15 @@ data class Note(
     val pinned: Boolean,
     /** The whole note's reminder; those of its items are in the text. */
     val reminder: LocalDateTime? = null,
-)
+    /**
+     * For a journal, which the board shows as one card: its days, newest first.
+     * The journal's own text, color, pin and reminder are those of the latest.
+     */
+    val pages: List<Note>? = null,
+) {
+    /** The project the note is in; empty when in none. For a journal's page, the journal's project. */
+    val folder: String get() = Folders.pageOf(id)?.let { Folders.folderOf(it.first) } ?: Folders.folderOf(id)
+}
 
 /**
  * Reads and writes sticky notes, either in the app's own storage (works
@@ -127,28 +136,38 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     // ------------------------------------------------------------ helpers
 
-    /** The folders notes may be in. A notes folder that is itself a vault only uses its top level. */
-    private fun isVaultRoot(s: Store) = s.children(s.root).any { it.isDir && it.name == ".obsidian" }
+    /** A notes folder that is itself a vault only uses its top level: its folders are the rest of the vault. */
+    private fun isVaultRoot(s: Store) = hasVault(s.children(s.root))
+    private fun hasVault(kids: List<Store.Entry>) = kids.any { it.isDir && it.name == ".obsidian" }
+
+    /** The notes in a folder and the folders in it, all named by their path there. */
+    private class Tree(val notes: List<Store.Entry>, val folders: List<Folders.Folder>, val isVault: Boolean)
 
     /**
-     * The notes in [dir] and its folders, each named by its path there. Hidden
-     * folders are left out. Fails when a folder can't be read, so that its
-     * notes aren't taken for deleted ones.
+     * Everything in [dir] except hidden files and folders. Fails when a folder
+     * can't be read, so that its notes aren't taken for deleted ones.
      */
-    private fun notes(s: Store, dir: String): List<Store.Entry> {
-        val out = mutableListOf<Store.Entry>()
-        fun walk(ref: String, prefix: String, depth: Int, deep: Boolean) {
-            val kids = s.children(ref)
-            val inside = deep && !(depth == 1 && kids.any { it.isDir && it.name == ".obsidian" })
+    private fun tree(s: Store, dir: String): Tree {
+        val notes = mutableListOf<Store.Entry>()
+        val folders = mutableListOf<Folders.Folder>()
+        fun walk(kids: List<Store.Entry>, prefix: String, depth: Int) {
             for (e in kids) {
                 if (e.name.startsWith(".")) continue
-                if (!e.isDir) { if (e.name.endsWith(".md")) out += e.copy(name = prefix + e.name) }
-                else if (inside && depth < Folders.MAX_DEPTH) walk(e.ref, "$prefix${e.name}/", depth + 1, true)
+                val path = prefix + e.name
+                if (!e.isDir) { if (e.name.endsWith(".md")) notes += e.copy(name = path) }
+                else if (depth < Folders.MAX_DEPTH) {
+                    walk(s.children(e.ref), "$path/", depth + 1)
+                    if (!path.equals(Folders.ATTACHMENTS, ignoreCase = true)) folders += Folders.Folder(path, Folders.isJournalFolder(path))
+                }
             }
         }
-        walk(dir, "", 1, true)
-        return out
+        val top = s.children(dir)
+        val vault = hasVault(top)
+        walk(if (vault) top.filter { !it.isDir } else top, "", 1)
+        return Tree(notes, folders.sortedBy { it.path.lowercase() }, vault)
     }
+
+    private fun notes(s: Store, dir: String) = tree(s, dir).notes
 
     /** The folder at [path] inside [dir] (which it is itself when empty), made when missing and [create]; or null. */
     private fun folder(s: Store, dir: String, path: String, create: Boolean = false): String? {
@@ -341,25 +360,134 @@ class Vault private constructor(private val context: Context?, private val fixed
     private fun renamed(id: String, nid: String) { if (id in order) order = order.map { if (it == id) nid else it } }
 
     /**
-     * All notes in board order: notes placed by hand keep their place; the rest
-     * (new or just edited) come first, newest first, like Keep and the desktop app.
+     * Board order: notes placed by hand keep their place; the rest (new or just
+     * edited) come first, newest first, like Keep and the desktop app.
      */
-    suspend fun list(): List<Note> = io { s ->
-        val o = order
-        val pos = o.withIndex().associate { it.value to it.index }
-        cache.notes(notes(s, s.root)) { toNote(s, it) }
-            .sortedWith { a, b ->
-                val x = pos[a.id]; val y = pos[b.id]
-                when {
-                    x != null && y != null -> x.compareTo(y)
-                    x == null && y != null -> -1
-                    x != null && y == null -> 1
-                    else -> b.modified.compareTo(a.modified)
-                }
+    private fun ordered(notes: List<Note>): List<Note> {
+        val pos = order.withIndex().associate { it.value to it.index }
+        return notes.sortedWith { a, b ->
+            val x = pos[a.id]; val y = pos[b.id]
+            when {
+                x != null && y != null -> x.compareTo(y)
+                x == null && y != null -> -1
+                x != null && y == null -> 1
+                else -> b.modified.compareTo(a.modified)
             }
+        }
     }
 
-    suspend fun read(id: String): Note? = io { s -> find(s, s.root, id)?.let { toNote(s, it) } }
+    /** All notes in all projects, with every journal page as a note of its own. */
+    suspend fun list(): List<Note> = io { s -> ordered(cache.notes(notes(s, s.root)) { toNote(s, it) }) }
+
+    /** The board: the notes with each journal as one, and the projects (null in a whole vault, which has none). */
+    data class Board(val notes: List<Note>, val folders: List<Folders.Folder>?)
+
+    suspend fun board(): Board = io { s ->
+        val t = tree(s, s.root)
+        val (pages, notes) = cache.notes(t.notes) { toNote(s, it) }.partition { Folders.pageOf(it.id) != null }
+        val days = pages.groupBy { Folders.pageOf(it.id)!!.first }
+        val journals = t.folders.filter { it.journal }.map { journal(it.path + "/", days[it.path + "/"].orEmpty()) }
+        Board(ordered(notes + journals), t.folders.takeUnless { t.isVault })
+    }
+
+    private fun journal(id: String, pages: List<Note>): Note {
+        val days = pages.sortedByDescending { it.id }
+        val latest = days.firstOrNull()
+        // One without pages was just made: first on the board.
+        return latest?.copy(id = id, title = Folders.JOURNAL, modified = days.maxOf { it.modified }, pages = days)
+            ?: Note(id, Folders.JOURNAL, "", "yellow", "", Long.MAX_VALUE, false, pages = emptyList())
+    }
+
+    /** The files of a journal's pages, by day. */
+    private fun pageFiles(s: Store, journal: String): Map<LocalDate, Store.Entry> =
+        folder(s, s.root, journal)?.let { s.children(it) }.orEmpty().filter { !it.isDir }
+            .mapNotNull { e -> Folders.dateOf(e.name)?.let { it to e } }.toMap()
+
+    /** The days a journal has pages for. */
+    suspend fun journalDays(journal: String): Set<LocalDate> = io { s -> pageFiles(s, journal).keys }
+
+    /** The note [id] stands for: for a journal, its latest page. */
+    private fun fileId(s: Store, id: String): String? =
+        if (!Folders.isJournal(id)) id else pageFiles(s, id).keys.maxOrNull()?.let { Folders.page(id, it) }
+
+    // ------------------------------------------------------------ projects
+
+    /** A problem to show as it is. */
+    private fun refuse(why: String): Nothing = throw IllegalArgumentException(why)
+
+    /** [name] as a new folder in [parent], checked against what is there. */
+    private fun newFolder(t: Tree, parent: String, name: String, now: String? = null): String {
+        if (t.isVault) refuse("Projects need a notes folder inside the vault, such as “Sticky”, not the whole vault.")
+        val n = NoteFormat.safeName(name)
+        if (n.isEmpty()) refuse("Type a name for the project.")
+        if (n.equals(Folders.JOURNAL, ignoreCase = true) || (parent.isEmpty() && n.equals(Folders.ATTACHMENTS, ignoreCase = true)))
+            refuse("“$n” is a name the app uses itself. Choose another one.")
+        val path = Folders.join(parent, n)
+        if (t.folders.any { it.path != now && it.path.equals(path, ignoreCase = true) }) refuse("There is already a project “$path”.")
+        return path
+    }
+
+    /** Makes a project; returns its path. */
+    suspend fun createFolder(name: String): String = write { s ->
+        newFolder(tree(s, s.root), "", name).also { folder(s, s.root, it, create = true) }
+    }
+
+    /** Renames a project; returns its new path. */
+    suspend fun renameFolder(path: String, name: String): String = write { s ->
+        val to = newFolder(tree(s, s.root), Folders.folderOf(path), name, now = path)
+        if (to == path) return@write path
+        val ref = folder(s, s.root, path) ?: refuse("There is no project “$path”.")
+        if (!s.rename(ref, Folders.fileOf(to))) refuse("Couldn't rename the project.")
+        order = order.map { Folders.moved(it, path, to) }
+        to
+    }
+
+    /** Makes a project's journal, or finds the one it has. Returns its id. */
+    suspend fun createJournal(project: String): String = write { s ->
+        val t = tree(s, s.root)
+        if (t.isVault) refuse("A journal needs a notes folder inside the vault, such as “Sticky”, not the whole vault.")
+        t.folders.firstOrNull { it.journal && Folders.folderOf(it.path) == project }?.let { return@write it.path + "/" }
+        Folders.join(project, Folders.JOURNAL).also { folder(s, s.root, it, create = true) } + "/"
+    }
+
+    /** Moves a note into [project] (empty: out of all). Returns its new id. */
+    suspend fun move(id: String, project: String): String = write { s ->
+        if (Folders.folderOf(id) == project) return@write id
+        val e = find(s, s.root, id) ?: refuse("Couldn't find that note.")
+        val to = freePath(s, s.root, project, NoteFormat.stem(Folders.fileOf(id)))
+        s.writeBytes(createFile(s, s.root, to), s.readBytes(e.ref))
+        s.delete(e.ref)
+        renamed(id, to)
+        to
+    }
+
+    /** Makes a folder again after its deletion was undone. */
+    suspend fun remakeFolder(path: String) = write { s -> folder(s, s.root, path, create = true); Unit }
+
+    /** A note in the trash, and the id it had. */
+    data class Trashed(val trash: String, val id: String)
+
+    /** Moves a project's or journal's notes to the trash, and removes its folder when nothing else is in it. */
+    suspend fun deleteFolder(id: String): List<Trashed> = write { s ->
+        val path = id.trimEnd('/')
+        // Notes that aren't pages of a day stay when only the journal goes.
+        val out = notes(s, s.root).filter { if (Folders.isJournal(id)) Folders.pageOf(it.name)?.first == id else Folders.isIn(it.name, path) }
+            .map { e -> Trashed(toTrash(s, e.name, e), e.name).also { forget(e.name) } }
+        forget("$path/")
+        fun removeEmpty(ref: String) {
+            s.children(ref).forEach { if (it.isDir) removeEmpty(it.ref) }
+            if (s.children(ref).isEmpty()) s.delete(ref)
+        }
+        folder(s, s.root, path)?.let(::removeEmpty)
+        out
+    }
+
+    /** A note, or a journal with its pages. */
+    suspend fun read(id: String): Note? = io { s ->
+        if (!Folders.isJournal(id)) find(s, s.root, id)?.let { toNote(s, it) }
+        else if (folder(s, s.root, id) == null) null
+        else journal(id, pageFiles(s, id).mapNotNull { (day, e) -> toNote(s, e.copy(name = Folders.page(id, day))) })
+    }
 
     /** Creates a note named after its first line, in [folder] (empty: the top). Returns its id. */
     suspend fun create(color: String, body: String, folder: String = ""): String = write { s ->
@@ -436,17 +564,32 @@ class Vault private constructor(private val context: Context?, private val fixed
         Saved(id, body, NoteFormat.colorOf(p.fm), copy)
     }
 
+    /**
+     * [saveFrom] for a journal's page, which has a file only while it has text.
+     * A new page takes the journal's [pin].
+     */
+    suspend fun savePage(base: Base?, id: String, text: String, color: String, pin: Boolean, finalize: Boolean): Saved {
+        val fresh = read(id) == null
+        val empty = NoteFormat.isEffectivelyEmpty(text)
+        if (fresh && empty) return Saved(id, text, color)
+        val r = saveFrom(base, id, text, color)
+        if (fresh && pin) setPinned(id, true)
+        if (finalize && empty) delete(id, discardIfEmpty = true)
+        return r
+    }
+
     suspend fun setPinned(id: String, pinned: Boolean) = write { s ->
-        val e = find(s, s.root, id) ?: return@write
+        val e = fileId(s, id)?.let { find(s, s.root, it) } ?: return@write
         val p = NoteFormat.parse(s.read(e.ref))
         s.write(e.ref, NoteFormat.compose(NoteFormat.setPinned(p, pinned)))
     }
 
-    /** Sets the whole note's reminder, or removes it. */
-    suspend fun setReminder(id: String, at: LocalDateTime?) = write { s ->
-        val e = find(s, s.root, id) ?: return@write
+    /** Sets the whole note's reminder, or removes it. False when the note has no file. */
+    suspend fun setReminder(id: String, at: LocalDateTime?): Boolean = write { s ->
+        val e = fileId(s, id)?.let { find(s, s.root, it) } ?: return@write false
         val p = NoteFormat.parse(s.read(e.ref))
         s.write(e.ref, NoteFormat.compose(NoteFormat.setReminder(p, at)))
+        true
     }
 
     /**
@@ -472,7 +615,7 @@ class Vault private constructor(private val context: Context?, private val fixed
      * and nothing happens when there is none.
      */
     suspend fun toggleTask(id: String, line: Int, expected: String?): Boolean = write { s ->
-        val e = find(s, s.root, id) ?: return@write false
+        val e = fileId(s, id)?.let { find(s, s.root, it) } ?: return@write false
         val p = NoteFormat.parse(s.read(e.ref))
         val lines = p.body.split("\n")
         val at = when {
@@ -503,7 +646,7 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     /** Saves a note's color only (the board's palette). */
     suspend fun setColor(id: String, color: String) = write { s ->
-        val e = find(s, s.root, id) ?: return@write
+        val e = fileId(s, id)?.let { find(s, s.root, it) } ?: return@write
         val p = NoteFormat.parse(s.read(e.ref))
         if (NoteFormat.colorOf(p.fm) == color) return@write
         s.write(e.ref, NoteFormat.compose(NoteFormat.applySave(p, p.body, color)))
@@ -539,11 +682,12 @@ class Vault private constructor(private val context: Context?, private val fixed
         notes(s, trash).mapNotNull { toNote(s, it) }.sortedByDescending { it.modified }
     }
 
-    suspend fun restore(id: String): String = write { s ->
+    /** Puts a note back into the folder it was in, or at [to] when that is free. */
+    suspend fun restore(id: String, to: String? = null): String = write { s ->
         val trash = trashDir(s, create = false) ?: error("No trash")
         val e = find(s, trash, id) ?: error("Not in trash")
-        // Back into the folder it was in.
-        val nid = freePath(s, s.root, Folders.folderOf(id), NoteFormat.stem(Folders.fileOf(id)))
+        val nid = to?.takeIf { find(s, s.root, it) == null }
+            ?: freePath(s, s.root, Folders.folderOf(to ?: id), NoteFormat.stem(Folders.fileOf(to ?: id)))
         s.write(createFile(s, s.root, nid), s.read(e.ref))
         s.delete(e.ref)
         removeEmptyFolders(s, trash, id)

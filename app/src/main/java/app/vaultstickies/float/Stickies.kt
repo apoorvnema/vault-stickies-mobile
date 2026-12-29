@@ -28,6 +28,12 @@ object Stickies {
     /** Shows again the stickies that were open (desktop: "Show stickies"). */
     fun showAll(ctx: Context) = start(ctx, Intent(ctx, StickyService::class.java).setAction(StickyService.ACTION_SHOW))
 
+    /** Notes got other ids (a project was renamed, a note moved): stickies keep their place and note. */
+    fun moved(ctx: Context, change: (String) -> String) {
+        FloatPrefs(ctx).run { open.forEach { val to = change(it); if (to != it) rename(it, to) } }
+        StickyService.moved(change)
+    }
+
     /** Notes that were open as stickies. */
     fun openIds(ctx: Context) = FloatPrefs(ctx).open
 
