@@ -253,6 +253,7 @@ fun MdLineView(line: MdLine, p: Paper, compact: Boolean, onText: () -> Unit, onT
             modifier = Modifier.padding(top = 2.dp),
         )
         is MdLine.Link -> LinkCard(line.url, line.title, p, compact = compact)
+        is MdLine.Image -> NoteImage(line.file, p, compact = compact, onClick = onText)
         is MdLine.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp), color = p.faint.copy(alpha = 0.3f))
         is MdLine.Blank -> Spacer(Modifier.height(6.dp))
         is MdLine.Text -> Text(inlineMd(line.text, p.ink), color = p.ink, fontSize = size, lineHeight = lh)

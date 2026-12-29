@@ -32,6 +32,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Stickies syncs straight with Vault Stickies on your computer when both are on the same Wi-Fi.</string>
 	<key>NSBonjourServices</key><array><string>_vaultstickies._tcp</string></array>
+	<!-- Taking a photo for a note. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Stickies uses the camera when you add a photo to a note.</string>
 	<!-- A sync now and then while the app is closed. -->
 	<key>UIBackgroundModes</key><array><string>fetch</string></array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>app.vaultstickies.ios.sync</string></array>

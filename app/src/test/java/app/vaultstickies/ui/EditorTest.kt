@@ -175,4 +175,42 @@ class EditorTest {
         t.load("one"); t.reload("two")
         assertEquals(null, t.pendingFocus)
     }
+
+    @Test
+    fun imagesAreLinesOfTheirOwn() {
+        val s = EditorState()
+        s.load("Trip\n![[A.jpg]]\n- [ ] pack")
+        assertEquals(listOf(Kind.TEXT, Kind.IMAGE, Kind.TASK), s.lines.map { it.kind })
+        assertEquals("A.jpg", s.lines[1].file)
+        s.insertImages(listOf("B.png", "C.svg"), s.lines[0].key)
+        assertEquals("Trip\n![[B.png]]\n![[C.svg]]\n\n![[A.jpg]]\n- [ ] pack", s.body())
+        s.replaceImage(s.lines[2].key, "C.svg", "D.svg")
+        s.replaceImage(-1, "B.png", null)
+        assertEquals("Trip\n![[D.svg]]\n\n![[A.jpg]]\n- [ ] pack", s.body())
+        // Backspace below an image removes it in one go.
+        s.backspaceAtStart(2)
+        assertEquals("Trip\n\n![[A.jpg]]\n- [ ] pack", s.body())
+    }
+
+    @Test
+    fun anEmptyNoteTakesAnImageAsItsFirstLine() {
+        val s = EditorState()
+        s.load("")
+        s.insertImages(listOf("A.jpg"))
+        assertEquals("![[A.jpg]]", s.body())
+    }
+
+    @Test
+    fun theBoardUndoesAWholeEraserDrag() {
+        fun line(y: Float) = app.vaultstickies.note.Stroke(0, 4f, 1f, floatArrayOf(0f, y, 100f, y))
+        val b = Board(listOf(line(0f), line(50f)))
+        assertEquals(null, b.result())
+        assertTrue(b.erase(10f, 1f, 4f, continued = false))
+        assertTrue(b.erase(10f, 50f, 4f, continued = true))
+        assertEquals("", b.result())
+        b.undo()
+        assertEquals(2, b.strokes.size)
+        b.redo()
+        assertEquals(0, b.strokes.size)
+    }
 }

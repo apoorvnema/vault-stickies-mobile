@@ -47,6 +47,12 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
   - Enter continues a list; Enter on an empty item ends it; Backspace at the
     start removes the box, bullet or heading.
   - A pasted link becomes a preview card and is saved as `[Page title](url)`.
+- Photos and drawings, shown in notes, cards and widgets. Add them from the
+  **Take a note…** bar, the format bar or the `/` menu: take a photo, choose
+  images, or draw with a pen, highlighter and eraser. Tap a drawing to change
+  it. Photos are shrunk to 2048 pixels and lose their location. The files are in
+  the `attachments` folder of your notes, linked as `![[Photo ….jpg]]`, so
+  Obsidian shows them too; one that no note uses any more goes to the trash.
 - Reminders, like Keep's, on a whole note (the bell at the top of the editor, or
   **Remind me…** in a card's or sticky's menu) or on one checklist item (the
   bell in the format bar). Tap a reminder to change or remove it.

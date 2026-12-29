@@ -100,7 +100,11 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // Glance remembers which widgets exist for as long as the process runs.
-        unitTests.all { it.forkEvery = 1 }
+        unitTests.all {
+            it.forkEvery = 1
+            // The build log says why a test failed.
+            it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
     }
     sourceSets["main"].java.srcDir(bindingsDir)
     sourceSets["main"].jniLibs.srcDir(jniLibsDir)

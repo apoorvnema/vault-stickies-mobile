@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -279,6 +281,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                             Composer(
                                 onText = { vm.screen = Screen.Editor(null, folder = vm.folder) },
                                 onChecklist = { vm.screen = Screen.Editor(null, checklist = true, folder = vm.folder) },
+                                onAdd = { vm.screen = Screen.Editor(null, folder = vm.folder, add = it) },
                             )
                         }
                     }
@@ -407,7 +410,7 @@ private fun SectionLabel(text: String) {
 
 /** The "Take a note…" bar. */
 @Composable
-private fun Composer(onText: () -> Unit, onChecklist: () -> Unit) {
+private fun Composer(onText: () -> Unit, onChecklist: () -> Unit, onAdd: (AddImage) -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 0.dp,
@@ -418,6 +421,8 @@ private fun Composer(onText: () -> Unit, onChecklist: () -> Unit) {
         Row(Modifier.clickable(onClick = onText).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Take a note…", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
             IconButton(onClick = onChecklist) { Icon(Icons.Outlined.CheckBox, "New checklist") }
+            IconButton(onClick = { onAdd(AddImage.DRAWING) }) { Icon(Icons.Outlined.Draw, "New note with drawing") }
+            IconButton(onClick = { onAdd(AddImage.PHOTO) }) { Icon(Icons.Outlined.Image, "New note with image") }
         }
     }
 }
