@@ -25,9 +25,13 @@ struct EditorView: View {
     @State private var startLine: Int?
     @StateObject private var controller = EditorController()
 
+    /// For a page of a journal: the journal and the day.
+    private var page: (journal: String, day: String)? { Folders.pageOf(id) }
+
     var body: some View {
         let p = Paper.of(color)
         VStack(spacing: 0) {
+            if let page { JournalBar(journal: page.journal, day: page.day, paper: p, turn: turn) }
             if loaded {
                 if preview {
                     ScrollView {
@@ -45,6 +49,7 @@ struct EditorView: View {
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .modifier(TurnsPages(day: page?.day, turn: turn))
                 } else {
                     MarkdownEditor(text: $text, paper: p, controller: controller, focus: focusOnOpen, startLine: startLine) {
                         // Hiding the keyboard goes back to the preview, as on Android.
@@ -68,7 +73,12 @@ struct EditorView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { pinned.toggle(); flush(); store.setPinned(id, pinned) } label: {
+                Button {
+                    pinned.toggle()
+                    flush()
+                    // A journal is pinned as a whole, whatever day is shown.
+                    store.setPinned(page?.journal ?? id, pinned)
+                } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
                 }
                 .accessibilityLabel(pinned ? "Unpin" : "Pin")
@@ -90,7 +100,7 @@ struct EditorView: View {
                     Button { router.editing = nil } label: { Label("Notes list", systemImage: "square.grid.2x2") }
                     Button(role: .destructive) {
                         pending?.cancel(); flush(); gone = true; store.delete(id); dismiss()
-                    } label: { Label("Delete note", systemImage: "trash") }
+                    } label: { Label(page == nil ? "Delete note" : "Delete this day", systemImage: "trash") }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("More")
             }
@@ -99,7 +109,15 @@ struct EditorView: View {
         .sheet(item: $ask) { ReminderSheet(ask: $0) }
         .onAppear {
             controller.onRemind = { askItem($0) }
-            guard !loaded, let n = store.note(id) else { return }
+            guard !loaded else { return }
+            guard let n = store.note(id) else {
+                // A day without a page yet looks like the journal's latest.
+                guard let page else { return }
+                if let j = store.note(page.journal) { color = j.color; pinned = j.pinned }
+                focusOnOpen = true
+                loaded = true
+                return
+            }
             text = n.body; saved = n.body; color = n.color; pinned = n.pinned; updated = n.updated; reminder = n.reminder
             // Notes open as a preview, as on Android; an empty one opens for typing.
             focusOnOpen = NoteFormat.isEffectivelyEmpty(n.body)
@@ -120,15 +138,31 @@ struct EditorView: View {
             guard n.body != saved else { return }
             text = n.body; saved = n.body; color = n.color; pinned = n.pinned
         }
+        .task {
+            // Left open on today, the journal turns to the new day after midnight.
+            guard let day = page?.day, day == Day.today else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if !Task.isCancelled && day != Day.today && text == saved { return turn(Day.today) }
+            }
+        }
         .onDisappear {
             pending?.cancel()
             guard !gone else { return }
-            if NoteFormat.isEffectivelyEmpty(text) {
+            if page != nil {
+                store.savePage(id, body: text, color: color, pinned: pinned, reminder: reminder, finalize: true)
+            } else if NoteFormat.isEffectivelyEmpty(text) {
                 store.delete(id, discardIfEmpty: true)
             } else {
                 id = store.save(id, body: text, color: color, finalize: true)
             }
         }
+    }
+
+    /// Shows another day of the journal; leaving this one saves it.
+    private func turn(_ day: String) {
+        guard let page, day != page.day else { return }
+        router.editing = Folders.page(page.journal, day)
     }
 
     /// Leaves the preview for the editor, with the cursor at the end of a line
@@ -159,7 +193,11 @@ struct EditorView: View {
     private func flush() {
         guard text != saved else { return }
         saved = text
-        id = store.save(id, body: text, color: color)
+        if page != nil {
+            store.savePage(id, body: text, color: color, pinned: pinned, reminder: reminder)
+        } else {
+            id = store.save(id, body: text, color: color)
+        }
         updated = store.note(id)?.updated ?? updated
     }
 }

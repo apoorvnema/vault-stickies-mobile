@@ -97,7 +97,11 @@ android {
         buildConfig = true
     }
     // The widget tests run on Robolectric, which needs the app's resources.
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Glance remembers which widgets exist for as long as the process runs.
+        unitTests.all { it.forkEvery = 1 }
+    }
     sourceSets["main"].java.srcDir(bindingsDir)
     sourceSets["main"].jniLibs.srcDir(jniLibsDir)
 }
@@ -152,5 +156,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("net.java.dev.jna:jna:5.14.0") // desktop natives for the JVM tests
 }

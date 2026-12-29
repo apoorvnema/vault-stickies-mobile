@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Note
+import app.vaultstickies.float.Stickies
 import app.vaultstickies.data.SyncStatus
 import app.vaultstickies.update.Release
 import app.vaultstickies.update.Updater
@@ -32,8 +34,8 @@ sealed interface Screen {
     data object Notes : Screen
     data object Trash : Screen
     data object Settings : Screen
-    /** [id] is null for a new note. */
-    data class Editor(val id: String?, val checklist: Boolean = false, val key: Long = System.nanoTime()) : Screen
+    /** [id] is null for a new note, made in the project [folder]. A journal's id opens today's page. */
+    data class Editor(val id: String?, val checklist: Boolean = false, val folder: String = "", val key: Long = System.nanoTime()) : Screen
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -150,6 +152,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var notes by mutableStateOf<List<Note>>(emptyList())
         private set
+    /** The folders in the notes folder; null when they aren't projects (a whole vault). */
+    var folders by mutableStateOf<List<Folders.Folder>?>(null)
+        private set
+    /** The projects, without their journals. */
+    val projects: List<String>? get() = folders?.filter { !it.journal }?.map { it.path }
+    /** The project the board shows; empty for all notes. */
+    var folder by mutableStateOf("")
     var trash by mutableStateOf<List<Note>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -162,8 +171,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     data class FloatRequest(val id: String?, val showAll: Boolean = false, val fromLink: Boolean = false)
     var floatRequest by mutableStateOf<FloatRequest?>(null)
     fun float(id: String?) { floatRequest = FloatRequest(id) }
-    /** "Note moved to Trash" with Undo: the note's name in the trash. */
-    var undoTrash by mutableStateOf<String?>(null)
+    /** What Undo takes back: a delete, or a note's move to another project. */
+    sealed interface Undo { val text: String }
+    data class UndoDelete(override val text: String, val notes: List<Vault.Trashed>, val project: String? = null) : Undo
+    data class UndoMove(override val text: String, val id: String, val folder: String) : Undo
+    var undo by mutableStateOf<Undo?>(null)
 
     private var purged = false
 
@@ -186,7 +198,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             loading = true
             runCatching {
                 if (!purged) { purged = true; vault.purgeOldTrash(); vault.ensureMarker() }
-                notes = vault.list()
+                loadBoard()
                 Reminders.checkSoon(getApplication())
                 sync = vault.syncStatus()
                 if (screen == Screen.Trash) trash = vault.listTrash()
@@ -195,10 +207,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun loadBoard() {
+        val b = vault.board()
+        notes = b.notes; folders = b.folders
+        // It may be gone or have another name, also through a sync.
+        if (folder.isNotEmpty() && folder !in projects.orEmpty()) folder = ""
+    }
+
+    /** The notes of the chosen project; a search also finds a journal's pages one by one. */
     fun visibleNotes(): List<Note> {
+        val here = notes.filter { Folders.isIn(it.id, folder) }
         val q = query.trim()
-        if (q.isEmpty()) return notes
-        return notes.filter { it.body.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) return here
+        return here.flatMap { it.pages ?: listOf(it) }.filter { it.body.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true) }
+    }
+
+    fun journalIn(project: String) = notes.firstOrNull { it.pages != null && it.folder == project }
+    fun countIn(project: String) = notes.filter { Folders.isIn(it.id, project) }.sumOf { it.pages?.size ?: 1 }
+
+    /** Opens today's page of the project's journal, which is made when there is none. */
+    fun openJournal(project: String) = mutate { screen = Screen.Editor(vault.createJournal(project)) }
+
+    /** Makes a project, or renames [project]. [done] gets what is wrong with the name, or null. */
+    fun nameProject(project: String?, name: String, done: (String?) -> Unit) = viewModelScope.launch {
+        val r = runCatching { if (project == null) vault.createFolder(name) else vault.renameFolder(project, name) }
+        r.onSuccess { path ->
+            if (project != null && path != project) moved { Folders.moved(it, project, path) }
+            mutate { }.join()
+            folder = path
+        }
+        done(r.exceptionOrNull()?.let { it.message ?: "Couldn't save that name." })
+    }
+
+    /** Open stickies and widgets follow notes that got another id. */
+    private suspend fun moved(id: (String) -> String) {
+        Stickies.moved(getApplication(), id)
+        Widgets.moved(getApplication(), id)
+    }
+
+    fun move(id: String, project: String, undoable: Boolean = true) = mutate {
+        val from = Folders.folderOf(id)
+        val to = vault.move(id, project)
+        moved { if (it == id) to else it }
+        if (undoable) undo = UndoMove(if (project.isEmpty()) "Moved out of the project" else "Moved to ${Folders.label(project)}", to, from)
     }
 
     /**
@@ -208,7 +259,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun mutate(typing: Boolean = false, block: suspend () -> Unit) = viewModelScope.launch {
         withContext(NonCancellable) {
             runCatching { block() }.onFailure { error = it.message ?: "Something went wrong" }
-            runCatching { notes = vault.list(); if (screen == Screen.Trash) trash = vault.listTrash() }
+            runCatching { loadBoard(); if (screen == Screen.Trash) trash = vault.listTrash() }
             if (typing) Widgets.refreshSoon(getApplication()) else Widgets.refreshAll(getApplication())
         }
     }
@@ -232,26 +283,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun reorder(board: List<Note>, moved: String, pinned: Boolean) {
         val before = notes.firstOrNull { it.id == moved }?.pinned
-        notes = board
+        // Notes of other projects keep their places between the ones shown.
+        val shown = board.map { it.id }.toSet()
+        val next = board.iterator()
+        notes = notes.map { if (it.id in shown && next.hasNext()) next.next() else it }
         mutate {
             if (before != null && before != pinned) vault.setPinned(moved, pinned)
             vault.arrange(board.filter { it.pinned == pinned }.map { it.id })
         }
     }
     fun toggleTask(id: String, line: Int, text: String) = mutate { vault.toggleTask(id, line, text) }
-    fun delete(id: String) = mutate { undoTrash = vault.delete(id) }
+    /** Deletes a note, a whole journal, or with [folder] a project; all go to the trash. */
+    fun delete(id: String, folder: Boolean = false) = mutate {
+        undo = when {
+            folder -> UndoDelete("Project moved to Trash", vault.deleteFolder(id), id)
+            Folders.isJournal(id) -> UndoDelete("Journal moved to Trash", vault.deleteFolder(id), id.trimEnd('/'))
+            else -> vault.delete(id)?.let { UndoDelete("Note moved to Trash", listOf(Vault.Trashed(it, id))) }
+        }
+    }
     fun setColor(id: String, color: String) = mutate { vault.setColor(id, color) }
-    fun undoDelete() {
-        val t = undoTrash ?: return
-        undoTrash = null
-        mutate { vault.restore(t) }
+    fun undoLast() {
+        val u = undo ?: return
+        undo = null
+        when (u) {
+            is UndoDelete -> mutate {
+                u.notes.forEach { vault.restore(it.trash, it.id) }
+                // One without notes is only a folder.
+                if (u.notes.isEmpty() && u.project != null) vault.remakeFolder(u.project)
+            }
+            is UndoMove -> move(u.id, u.folder, undoable = false)
+        }
     }
     fun restore(id: String) = mutate { vault.restore(id) }
     fun deleteForever(id: String) = mutate { vault.deleteForever(id) }
     fun emptyTrash() = mutate { vault.emptyTrash() }
 
     /** The note an editor is showing; its id changes when the note is created or renamed. */
-    class EditorHandle(@Volatile var id: String?) {
+    class EditorHandle(@Volatile var id: String?, val folder: String = "") {
         @Volatile var createdHere = id == null
         /** What the editor's text started from; saves merge with changes made since. */
         @Volatile var base: Vault.Base? = null
@@ -270,7 +338,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val id = h.id
             if (id == null) {
                 if (NoteFormat.isEffectivelyEmpty(body)) return@withLock
-                val nid = vault.create(color, body)
+                val nid = vault.create(color, body, h.folder)
                 if (pinned) vault.setPinned(nid, true)
                 h.reminder?.let { vault.setReminder(nid, it) }
                 h.id = nid
@@ -279,7 +347,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 vault.delete(id, discardIfEmpty = true)
                 h.id = null
             } else {
-                val r = vault.saveFrom(h.base, id, body, color, finalize)
+                val page = Folders.pageOf(id) != null
+                val r = if (page) vault.savePage(h.base, id, body, color, pinned, finalize) else vault.saveFrom(h.base, id, body, color, finalize)
+                // Picked before the page had a file.
+                if (page) h.reminder?.let { vault.setReminder(id, it); h.reminder = null }
                 h.id = r.id
                 // The editor still holds what it sent, whatever the file now says.
                 h.base = Vault.Base(body, color)
@@ -288,13 +359,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setPinned(h: EditorHandle, pinned: Boolean) = mutate { saveLock.withLock { h.id?.let { vault.setPinned(it, pinned) } } }
+    /** A note as the editor should start with it: after any save that is still on its way. */
+    suspend fun readNote(id: String): Note? = saveLock.withLock { vault.read(id) }
+
+    /** A journal is pinned as a whole, whatever day is shown. */
+    fun setPinned(h: EditorHandle, pinned: Boolean) = mutate {
+        saveLock.withLock { h.id?.let { vault.setPinned(Folders.pageOf(it)?.first ?: it, pinned) } }
+    }
 
     fun setReminder(h: EditorHandle, at: LocalDateTime?) = mutate {
-        saveLock.withLock { h.reminder = at; h.id?.let { vault.setReminder(it, at) } }
+        saveLock.withLock { h.reminder = at; h.id?.let { if (vault.setReminder(it, at)) h.reminder = null } }
     }
 
     fun delete(h: EditorHandle) = mutate {
-        saveLock.withLock { h.id?.let { undoTrash = vault.delete(it, discardIfEmpty = h.createdHere) }; h.id = null }
+        saveLock.withLock { h.id?.let { id -> undo = vault.delete(id, discardIfEmpty = h.createdHere)?.let { UndoDelete("Note moved to Trash", listOf(Vault.Trashed(it, id))) } }; h.id = null }
     }
 }

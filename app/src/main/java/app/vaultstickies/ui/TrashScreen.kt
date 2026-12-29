@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Note
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,7 +89,7 @@ fun TrashScreen(vm: MainViewModel) {
 @Composable
 private fun TrashCard(n: Note, vm: MainViewModel, ask: (String, () -> Unit) -> Unit) {
     Column {
-        NoteCard(n, onOpen = {}, onToggle = { _, _ -> }, modifier = Modifier.fillMaxWidth())
+        NoteCard(n, onOpen = {}, onToggle = { _, _ -> }, modifier = Modifier.fillMaxWidth(), project = Folders.label(n.folder))
         Row {
             IconButton(onClick = { vm.restore(n.id) }) { Icon(Icons.Filled.RestoreFromTrash, "Restore") }
             IconButton(onClick = { ask("Delete \"${n.title}\" forever?") { vm.deleteForever(n.id) } }) {

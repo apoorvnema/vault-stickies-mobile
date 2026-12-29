@@ -14,11 +14,15 @@ struct BoardView: View {
     @State private var dragging: String?
     @State private var now = Date()
     @State private var ask: ReminderAsk?
+    @State private var naming: ProjectNaming?
+    @State private var deleting: String?
 
     private var shown: [Note] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return store.notes }
-        return store.notes.filter { $0.body.lowercased().contains(q) || $0.id.lowercased().contains(q) }
+        let here = store.board.filter { Folders.isIn($0.id, router.project) }
+        guard !q.isEmpty else { return here }
+        // A search finds a journal's pages one by one.
+        return here.flatMap { $0.pages ?? [$0] }.filter { $0.body.lowercased().contains(q) || $0.id.lowercased().contains(q) }
     }
 
     var body: some View {
@@ -29,6 +33,7 @@ struct BoardView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if query.isEmpty { composer }
+                    projectRow
                     if let m = sync.status.message, sync.settings.enabled, sync.status.lastError != nil || m == ObsidianTurns.waitingMessage {
                         Label(m, systemImage: sync.status.lastError != nil ? "exclamationmark.triangle" : "hourglass")
                             .font(.footnote).foregroundStyle(sync.status.lastError != nil ? .red : .secondary)
@@ -40,7 +45,7 @@ struct BoardView: View {
                     }
                     cards(others, canDrag: canDrag)
                     if shown.isEmpty {
-                        Text(query.isEmpty ? "Notes you add appear here" : "No matching notes")
+                        Text(!query.isEmpty ? "No matching notes" : router.project.isEmpty ? "Notes you add appear here" : "No notes in this project yet")
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
                     }
                 }
@@ -70,6 +75,11 @@ struct BoardView: View {
                 }
             }
             .sheet(item: $ask) { ReminderSheet(ask: $0) }
+            .modifier(ProjectPrompts(naming: $naming, deleting: $deleting))
+            // The project may be gone or have another name, also through a sync.
+            .onChange(of: store.projects) { p in
+                if !router.project.isEmpty && !(p ?? []).contains(router.project) { router.project = "" }
+            }
             .safeAreaInset(edge: .bottom) { undoBar }
             .overlay(alignment: .bottomTrailing) {
                 if router.editing == nil && store.lastTrashed == nil {
@@ -96,6 +106,48 @@ struct BoardView: View {
     }
 
     // MARK: pieces
+
+    /// The projects above the cards. The chosen one is a menu.
+    @ViewBuilder private var projectRow: some View {
+        if let projects = store.projects {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if !projects.isEmpty {
+                        Button { router.project = "" } label: { chip("All notes", on: router.project.isEmpty) }
+                    }
+                    ForEach(projects, id: \.self) { p in
+                        if p == router.project {
+                            Menu {
+                                if !store.board.contains(where: { $0.pages != nil && $0.folder == p }) {
+                                    Button { router.openJournal(store, in: p) } label: { Label("Add a daily journal", systemImage: "book") }
+                                }
+                                Button { naming = ProjectNaming(project: p) } label: { Label("Rename project", systemImage: "pencil") }
+                                Button(role: .destructive) { deleting = p } label: { Label("Delete project", systemImage: "trash") }
+                            } label: { chip(Folders.label(p), on: true, menu: true) }
+                        } else {
+                            Button { router.project = p } label: { chip(Folders.label(p), on: false) }
+                        }
+                    }
+                    Button { naming = ProjectNaming(project: nil) } label: { chip("New project", on: false, icon: "plus") }
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func chip(_ text: String, on: Bool, icon: String? = nil, menu: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            if let icon { Image(systemName: icon) }
+            Text(text).lineLimit(1)
+            if menu { Image(systemName: "chevron.down").font(.caption2) }
+        }
+        .font(.subheadline)
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(on ? Theme.accent.opacity(0.25) : Color(.secondarySystemFill), in: Capsule())
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
 
     /// The "Take a note…" bar, with a shortcut for a new checklist.
     private var composer: some View {
@@ -130,7 +182,7 @@ struct BoardView: View {
         }
         .dropDestination(for: String.self) { ids, _ in
             guard let id = ids.first else { return false }
-            let first = store.notes.first { $0.pinned == pinned && $0.id != id }?.id
+            let first = shown.first { $0.pinned == pinned && $0.id != id }?.id
             store.move(id, before: first, pinned: pinned)
             dragging = nil
             return true
@@ -140,8 +192,8 @@ struct BoardView: View {
     private func cards(_ list: [Note], canDrag: Bool) -> some View {
         Masonry(minColumn: 160, spacing: 8) {
             ForEach(list) { n in
-                NoteCard(note: n, toggle: { store.toggleTask(n.id, line: $0) })
-                    .onTapGesture { router.editing = n.id }
+                NoteCard(note: n, project: n.folder == router.project ? "" : Folders.label(n.folder), toggle: { store.toggleTask(n.id, line: $0) })
+                    .onTapGesture { router.edit(n.id) }
                     .contextMenu { cardMenu(n) }
                     .opacity(dragging == n.id ? 0.4 : 1)
                     .modifier(DraggableCard(enabled: canDrag, id: n.id, dragging: $dragging) { dropped in
@@ -152,7 +204,27 @@ struct BoardView: View {
     }
 
     @ViewBuilder private func cardMenu(_ n: Note) -> some View {
-        Button { router.editing = n.id } label: { Label("Open", systemImage: "square.and.pencil") }
+        Button { router.edit(n.id) } label: { Label("Open", systemImage: "square.and.pencil") }
+        // An empty journal has no page yet to color, pin or remind of.
+        if n.pages?.isEmpty != true { looks(n) }
+        if let projects = store.projects, n.journalLabel == nil, !projects.isEmpty {
+            Menu {
+                if !n.folder.isEmpty { Button("No project") { move(n, "") } }
+                ForEach(projects.filter { $0 != n.folder }, id: \.self) { p in Button(Folders.label(p)) { move(n, p) } }
+            } label: { Label("Move to a project", systemImage: "folder") }
+        }
+        if n.pages != nil {
+            Button(role: .destructive) { store.deleteFolder(n.id) } label: { Label("Delete journal", systemImage: "trash") }
+        } else {
+            Button(role: .destructive) { store.delete(n.id) } label: { Label("Delete note", systemImage: "trash") }
+        }
+    }
+
+    private func move(_ n: Note, _ project: String) {
+        do { try store.move(n.id, toProject: project) } catch { router.alert = .problem(error.localizedDescription) }
+    }
+
+    @ViewBuilder private func looks(_ n: Note) -> some View {
         Button { store.setPinned(n.id, !n.pinned) } label: { Label(n.pinned ? "Unpin" : "Pin", systemImage: n.pinned ? "pin.slash" : "pin") }
         Button {
             ask = ReminderAsk(title: "Remind me of this note", current: n.reminder) { store.setReminder(n.id, $0) }
@@ -165,7 +237,6 @@ struct BoardView: View {
             }
         } label: { Label("Color", systemImage: "paintpalette") }
         ShareMenu(id: n.id, text: n.body)
-        Button(role: .destructive) { store.delete(n.id) } label: { Label("Delete note", systemImage: "trash") }
     }
 
     /// "Synced 2 min ago": a tap syncs now, or asks Obsidian to sync when the notes are in a vault it syncs.
@@ -191,6 +262,11 @@ struct BoardView: View {
             Button { store.reload(); if sync.settings.enabled { Task { await sync.sync(retryComputer: true) } } } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
+            if store.projects != nil {
+                Button { router.openJournal(store, in: router.project) } label: {
+                    Label(store.board.contains { $0.pages != nil && $0.folder == router.project } ? "Open journal" : "Add a daily journal", systemImage: "book")
+                }
+            }
             Button { router.sheet = .trash } label: { Label("Trash", systemImage: "trash") }
             Button { router.sheet = .settings } label: { Label("Settings", systemImage: "gear") }
             Divider()
@@ -207,7 +283,7 @@ struct BoardView: View {
     @ViewBuilder private var undoBar: some View {
         if let t = store.lastTrashed {
             HStack {
-                Text("\"\(t.title)\" moved to Trash").lineLimit(1)
+                Text("\(t.title) moved to Trash").lineLimit(1)
                 Spacer()
                 Button("Undo") { store.undoDelete() }.fontWeight(.semibold)
             }
@@ -299,6 +375,8 @@ struct Masonry: Layout {
 /// Tasks can be ticked right here.
 struct NoteCard: View {
     let note: Note
+    /// The note's project, where the board shows more than one.
+    var project = ""
     var toggle: ((Int) -> Void)?
 
     private static let maxBody: CGFloat = 260
@@ -308,8 +386,11 @@ struct NoteCard: View {
         let p = Paper.of(note.color)
         let lines = Array(MdLine.doneLast(MdLine.parse(note.body)).drop(while: \.isBlank).prefix(Self.maxLines))
         VStack(alignment: .leading, spacing: 4) {
+            if let j = note.journalLabel {
+                Label(j, systemImage: "book").font(.system(size: 12, weight: .medium)).foregroundStyle(p.faint)
+            }
             if lines.isEmpty {
-                Text("Empty note").font(.system(size: 14)).foregroundStyle(p.faint)
+                Text(note.pages?.isEmpty == true ? "Tap to write today's page" : "Empty note").font(.system(size: 14)).foregroundStyle(p.faint)
             }
             ViewThatFits(in: .vertical) {
                 content(lines, p)
@@ -322,6 +403,9 @@ struct NoteCard: View {
             }
             .frame(maxHeight: Self.maxBody)
             if let at = note.reminder { ReminderChip(at: at, paper: p) }
+            if !project.isEmpty {
+                Label(project, systemImage: "folder").font(.system(size: 11)).foregroundStyle(p.faint).lineLimit(1)
+            }
             if !note.updated.isEmpty {
                 Text(note.updated).font(.system(size: 10)).foregroundStyle(p.faint).padding(.top, 2)
             }

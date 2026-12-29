@@ -36,6 +36,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.Alignment
 import app.vaultstickies.widget.NotesWidget
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Note
 import app.vaultstickies.data.Vault
 import app.vaultstickies.ui.NoteCard
@@ -64,7 +67,7 @@ class ConfigureActivity : ComponentActivity() {
             StickiesTheme {
                 val scope = rememberCoroutineScope()
                 var notes by remember { mutableStateOf<List<Note>?>(null) }
-                LaunchedEffect(Unit) { if (vault.hasFolder()) notes = runCatching { vault.list() }.getOrDefault(emptyList()) }
+                LaunchedEffect(Unit) { if (vault.hasFolder()) notes = runCatching { vault.board().notes }.getOrDefault(emptyList()) }
                 if (!vault.hasFolder()) {
                     val open = { startActivity(Intent(this, MainActivity::class.java)); finish() }
                     SetupScreen(onAppStorage = open, onPick = open)
@@ -101,29 +104,31 @@ class ConfigureActivity : ComponentActivity() {
         setContent {
             StickiesTheme {
                 val scope = rememberCoroutineScope()
-                var choice by remember { mutableStateOf(Widgets.Filter.ALL) }
+                var choice by remember { mutableStateOf(Widgets.Filter.ALL.name) }
+                var projects by remember { mutableStateOf(emptyList<String>()) }
                 LaunchedEffect(Unit) {
                     val glanceId = GlanceAppWidgetManager(this@ConfigureActivity).getGlanceIdBy(appWidgetId)
-                    choice = Widgets.Filter.of(
-                        getAppWidgetState(this@ConfigureActivity, PreferencesGlanceStateDefinition, glanceId)[Widgets.FILTER],
-                    )
+                    choice = getAppWidgetState(this@ConfigureActivity, PreferencesGlanceStateDefinition, glanceId)[Widgets.FILTER] ?: choice
+                    val vault = Vault.get(this@ConfigureActivity)
+                    if (vault.hasFolder()) projects = runCatching { vault.board().folders.orEmpty().filter { !it.journal }.map { it.path } }.getOrDefault(projects)
                 }
                 Scaffold(topBar = { TopAppBar(title = { Text("Show in this widget") }) }) { pad ->
-                    Column(Modifier.fillMaxSize().padding(pad).padding(16.dp)) {
-                        Widgets.Filter.entries.forEach { f ->
+                    Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        val choices = Widgets.Filter.entries.map { it.name to it.label } + projects.map { Widgets.PROJECT + it to Folders.label(it) }
+                        choices.forEach { (f, label) ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { choice = f }.padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RadioButton(selected = choice == f, onClick = { choice = f })
-                                Text(f.label, modifier = Modifier.padding(start = 8.dp))
+                                Text(label, modifier = Modifier.padding(start = 8.dp))
                             }
                         }
                         Button(
                             onClick = {
                                 scope.launch {
                                     val glanceId = GlanceAppWidgetManager(this@ConfigureActivity).getGlanceIdBy(appWidgetId)
-                                    updateAppWidgetState(this@ConfigureActivity, glanceId) { it[Widgets.FILTER] = choice.name }
+                                    updateAppWidgetState(this@ConfigureActivity, glanceId) { it[Widgets.FILTER] = choice }
                                     NotesWidget().update(this@ConfigureActivity, glanceId)
                                     setResult(RESULT_OK, result)
                                     finish()

@@ -10,6 +10,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.ColorFilter
@@ -63,7 +64,7 @@ object Widgets {
     val REV = longPreferencesKey("rev")
     /** The note a single-note widget shows. */
     val NOTE_ID = stringPreferencesKey("note_id")
-    /** Which notes a list widget shows: [Filter] name. */
+    /** Which notes a list widget shows: a [Filter] name, or [PROJECT] and a project's path. */
     val FILTER = stringPreferencesKey("filter")
 
     enum class Filter(val title: String, val label: String, val empty: String) {
@@ -76,6 +77,22 @@ object Widgets {
         companion object {
             fun of(s: String?) = entries.firstOrNull { it.name == s } ?: ALL
         }
+    }
+
+    const val PROJECT = "project:"
+    /** The project a list widget is for; empty for all. */
+    fun projectOf(choice: String?) = choice?.takeIf { it.startsWith(PROJECT) }?.removePrefix(PROJECT).orEmpty()
+
+    /** Widgets follow notes and projects that got another id. */
+    suspend fun moved(context: Context, change: (String) -> String) {
+        val mgr = GlanceAppWidgetManager(context)
+        suspend fun each(w: StickyWidget, edit: (MutablePreferences) -> Unit) =
+            attempt("find widgets") { mgr.getGlanceIds(w.javaClass) }.orEmpty().forEach { id ->
+                attempt("update a widget") { updateAppWidgetState(context, id) { edit(it) } }
+            }
+        each(SingleNoteWidget()) { s -> s[NOTE_ID]?.let { s[NOTE_ID] = change(it) } }
+        // A project's own path changes with the ids of the notes in it.
+        each(NotesWidget()) { s -> projectOf(s[FILTER]).takeIf { it.isNotEmpty() }?.let { s[FILTER] = PROJECT + change("$it/").trimEnd('/') } }
     }
 
     /**
@@ -162,11 +179,12 @@ object Widgets {
             .setData(Uri.parse("vaultstickies://board"))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    fun newNote(context: Context, checklist: Boolean = false): Intent =
+    fun newNote(context: Context, checklist: Boolean = false, project: String = ""): Intent =
         Intent(context, MainActivity::class.java)
             .setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("vaultstickies://new/" + if (checklist) "checklist" else "note"))
+            .setData(Uri.parse("vaultstickies://new/" + (if (checklist) "checklist" else "note") + "/" + Uri.encode(project)))
             .putExtra(MainActivity.EXTRA_NEW, true)
+            .putExtra(MainActivity.EXTRA_FOLDER, project)
             .putExtra(MainActivity.EXTRA_CHECKLIST, checklist)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
@@ -281,7 +299,7 @@ fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) 
 
 /** The widget header: title, refresh, and "+" for a new note. */
 @Composable
-fun WidgetHeader(context: Context, title: String, onTitle: Intent? = null, subtitle: String? = null) {
+fun WidgetHeader(context: Context, title: String, onTitle: Intent? = null, subtitle: String? = null, project: String = "") {
     val frame = widgetFrame(LocalWidgetTheme.current)
     val ink = frame.ink
     Row(GlanceModifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -298,9 +316,9 @@ fun WidgetHeader(context: Context, title: String, onTitle: Intent? = null, subti
         }
         IconBox(R.drawable.ic_refresh, "Refresh", GlanceModifier.clickable(actionRunCallback<RefreshAction>()))
         Spacer(GlanceModifier.width(4.dp))
-        IconBox(R.drawable.ic_checklist, "New checklist", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context, checklist = true))))
+        IconBox(R.drawable.ic_checklist, "New checklist", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context, checklist = true, project = project))))
         Spacer(GlanceModifier.width(4.dp))
-        IconBox(R.drawable.ic_add, "New note", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context))))
+        IconBox(R.drawable.ic_add, "New note", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context, project = project))))
     }
 }
 

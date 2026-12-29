@@ -8,21 +8,18 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
 
     init(_ dir: URL) { self.dir = dir }
 
-    private func info(_ url: URL) -> LocalFile? {
+    private func info(_ name: String) -> LocalFile? {
+        let url = dir.appendingPathComponent(name)
         guard let a = try? fm.attributesOfItem(atPath: url.path), (a[.type] as? FileAttributeType) == .typeRegular else { return nil }
         let size = (a[.size] as? NSNumber)?.uint64Value ?? 0
         let mod = (a[.modificationDate] as? Date) ?? Date()
-        return LocalFile(name: url.lastPathComponent, size: size, mtime: Int64(mod.timeIntervalSince1970 * 1000))
+        return LocalFile(name: name, size: size, mtime: Int64(mod.timeIntervalSince1970 * 1000))
     }
 
     private func fail(_ e: Error) -> SyncException { .Failed(msg: e.localizedDescription) }
 
     func list() throws -> [LocalFile] {
-        do {
-            return try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "md" && !$0.lastPathComponent.hasPrefix(".") }
-                .compactMap(info)
-        } catch { throw fail(error) }
+        do { return try Folders.notes(in: dir).compactMap(info) } catch { throw fail(error) }
     }
 
     func read(name: String) throws -> Data {
@@ -33,8 +30,11 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
         folderLock.lock()
         defer { folderLock.unlock() }
         let url = dir.appendingPathComponent(name)
-        do { try data.write(to: url, options: .atomic) } catch { throw fail(error) }
-        guard let f = info(url) else { throw SyncException.Failed(msg: "Could not write \(name)") }
+        do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        } catch { throw fail(error) }
+        guard let f = info(name) else { throw SyncException.Failed(msg: "Could not write \(name)") }
         return f
     }
 
@@ -42,15 +42,20 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
     func trash(name: String) throws {
         folderLock.lock()
         defer { folderLock.unlock() }
-        let trash = dir.appendingPathComponent(".trash", isDirectory: true)
-        let url = dir.appendingPathComponent(name)
-        guard fm.fileExists(atPath: url.path) else { return }
-        do {
-            try fm.createDirectory(at: trash, withIntermediateDirectories: true)
-            let existing = Set((try? fm.contentsOfDirectory(atPath: trash.path)) ?? [])
-            try fm.moveItem(at: url, to: trash.appendingPathComponent(NoteFormat.uniqueName(existing, NoteFormat.stem(name))))
-        } catch { throw fail(error) }
+        guard fm.fileExists(atPath: dir.appendingPathComponent(name).path) else { return }
+        do { _ = try Folders.trash(name, in: dir) } catch { throw fail(error) }
+        Folders.removeEmpty(in: dir, around: name)
     }
 
-    func stat(name: String) -> LocalFile? { info(dir.appendingPathComponent(name)) }
+    /// A note that another device moved: it is already at its new place.
+    func remove(name: String) throws {
+        folderLock.lock()
+        defer { folderLock.unlock() }
+        do { try fm.removeItem(at: dir.appendingPathComponent(name)) } catch { throw fail(error) }
+        Folders.removeEmpty(in: dir, around: name)
+    }
+
+    func subfolders() -> Bool { !Folders.isVaultRoot(dir) }
+
+    func stat(name: String) -> LocalFile? { info(name) }
 }

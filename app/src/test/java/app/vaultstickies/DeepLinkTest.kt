@@ -17,6 +17,9 @@ class DeepLinkTest {
         assertEquals(DeepLink.Open("Ünïcode ✓.md"), DeepLink.parse("vaultstickies://open?note=%C3%9Cn%C3%AFcode%20%E2%9C%93.md"))
         assertEquals(DeepLink.Board, DeepLink.parse("vaultstickies://open"))
         assertEquals(DeepLink.New, DeepLink.parse("VaultStickies://NEW"))
+        assertEquals(DeepLink.Open("Project A/Plan.md"), DeepLink.parse("vaultstickies://open?note=Project%20A%2FPlan"))
+        assertEquals(DeepLink.Board, DeepLink.parse("vaultstickies://open?note=..%2FPlan"))
+        assertEquals(DeepLink.Board, DeepLink.parse("vaultstickies://open?note=.trash%2FPlan"))
     }
 
     @Test
