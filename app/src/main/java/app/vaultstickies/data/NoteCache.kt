@@ -79,7 +79,7 @@ class NoteCache(private val file: File?, private val now: () -> Long = System::c
 
     companion object {
         /** Bump when [Note] or how it is parsed changes. */
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         /**
          * A file changed this recently is read again next time: a second change

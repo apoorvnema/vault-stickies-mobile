@@ -95,6 +95,43 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertTrue(store.trash.isEmpty)
     }
 
+    func testImagesFollowTheirNote() throws {
+        let f = FileFolder(dir)
+        XCTAssertTrue(f.images())
+        let photo = try Images.add("Photo", "jpg", Data("img".utf8), to: dir)
+        let there = "attachments/" + photo
+        XCTAssertTrue(Images.isOurs(photo))
+        let a = store.create(color: "yellow", body: "One\n" + Images.line(photo))
+        let b = store.create(color: "yellow", body: "Two\n" + Images.line(photo))
+        XCTAssertEqual(Set(try f.list().map(\.name)), [a, b, there])
+
+        // Another note still shows it, even from the trash.
+        store.save(a, body: "One", color: nil)
+        let t = store.delete(b)!
+        XCTAssertNotNil(f.stat(name: there))
+        store.deleteForever(t)
+        XCTAssertNil(f.stat(name: there))
+        XCTAssertNotNil(Images.find(photo, in: dir)) // in the trash for 30 days
+        store.save(a, body: "One\n" + Images.line(photo), color: nil)
+        XCTAssertNotNil(f.stat(name: there))
+
+        // A deletion from another device keeps the file's name in the trash.
+        try f.trash(name: there)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".trash/" + there).path))
+        // A note shows it, so it isn't deleted for good but comes back.
+        Images.purge(in: dir, before: Date().addingTimeInterval(60))
+        XCTAssertNotNil(f.stat(name: there))
+    }
+
+    func testAnImageStillInICloudIsNotADeletedOne() throws {
+        let d = dir.appendingPathComponent("attachments")
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: d.appendingPathComponent("mine.png"))
+        XCTAssertEqual(try FileFolder(dir).list().map(\.name), ["attachments/mine.png"])
+        try Data().write(to: d.appendingPathComponent(".Photo.jpg.icloud"))
+        XCTAssertThrowsError(try FileFolder(dir).list())
+    }
+
     func testAWholeVaultKeepsItsFoldersToItself() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
@@ -339,3 +376,62 @@ final class DoneLastTests: XCTestCase {
     }
 }
 
+final class ImageTests: XCTestCase {
+    func testLinesThatShowImages() {
+        let body = "![[A b.jpg]]\ntext ![[x/C.png|300]] [[Note]] ![[Other note]]\n![d](attachments/D%20e.svg) ![f](<attachments/F g.png>)\n![w](https://x.org/w.png)"
+        XCTAssertEqual(Images.embeds(body), ["A b.jpg", "C.png", "D e.svg", "F g.png"])
+        XCTAssertEqual(MdLine.parse("a\n ![[A b.jpg]] ")[1], .image(index: 1, file: "A b.jpg"))
+        XCTAssertNil(Images.only("see ![[A b.jpg]]"))
+        XCTAssertEqual(NoteFormat.titleOf("![[A b.jpg]]\nTrip", fallback: "x"), "Trip")
+    }
+
+    func testAddingAndReplacingLines() {
+        XCTAssertEqual(Images.insert(["a.jpg"], into: "", after: nil), "![[a.jpg]]")
+        XCTAssertEqual(Images.insert(["a.jpg", "b.jpg"], into: "one\ntwo", after: 0), "one\n![[a.jpg]]\n![[b.jpg]]\ntwo")
+        XCTAssertEqual(Images.insert(["a.jpg"], into: "one\n\ntwo", after: 1), "one\n![[a.jpg]]\ntwo")
+        XCTAssertEqual(Images.replace("a.svg", with: "b.svg", in: "x\n![[a.svg]]"), "x\n![[b.svg]]")
+        XCTAssertEqual(Images.replace("a.svg", with: nil, in: "x\n![[a.svg]]\ny"), "x\ny")
+    }
+
+    func testDrawingsAreReadAsTheyWereWritten() {
+        let strokes = [Stroke(color: 0xD93025, width: 4, opacity: 1, points: [CGPoint(x: 10, y: 20.5), CGPoint(x: 300, y: 200)]),
+                       Stroke(color: 0xF29900, width: 20, opacity: 0.4, points: [CGPoint(x: -5, y: 5), CGPoint(x: -5, y: 5)])]
+        let svg = Drawing.svg(strokes)
+        XCTAssertTrue(svg.contains("d=\"M10 20.5L300 200\" fill=\"none\" stroke=\"#d93025\" stroke-width=\"4\" stroke-linecap"))
+        let d = Drawing(svg: svg)
+        XCTAssertEqual(d?.strokes, strokes)
+        XCTAssertEqual(d?.box, CGRect(x: -31, y: -21, width: 349, height: 239))
+        XCTAssertEqual(d?.image(side: 100).size.width, 100)
+        XCTAssertNil(Drawing(svg: "<svg viewBox=\"0 0 9 9\"></svg>"))
+        XCTAssertEqual(Drawing.svg([]), "")
+    }
+
+    @MainActor
+    func testTheBoardErasesWholeLinesAndUndoes() {
+        let board = DrawBoard([])
+        XCTAssertNil(board.result)
+        let line = Stroke(color: 0x202124, width: 4, opacity: 1, points: [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)])
+        board.change([line])
+        XCTAssertFalse(board.erase(at: CGPoint(x: 50, y: 40), slack: 8, continued: false))
+        XCTAssertTrue(board.erase(at: CGPoint(x: 50, y: 6), slack: 8, continued: false))
+        XCTAssertEqual(board.result, "")
+        board.undo()
+        XCTAssertEqual(board.strokes, [line])
+        board.undo()
+        XCTAssertNil(board.result)
+    }
+
+    func testPhotosAreMadeSmaller() throws {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        let big = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 1500), format: f).image { c in
+            UIColor.red.setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 3000, height: 1500))
+        }
+        let (data, ext) = try Images.shrink(big.jpegData(compressionQuality: 0.9)!)
+        XCTAssertEqual(ext, "jpg")
+        XCTAssertEqual(UIImage(data: data)?.size, CGSize(width: 2048, height: 1024))
+        XCTAssertEqual(try Images.shrink(big.pngData()!).1, "png")
+        XCTAssertThrowsError(try Images.shrink(Data("no image".utf8)))
+    }
+}

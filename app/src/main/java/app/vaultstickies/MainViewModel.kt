@@ -19,6 +19,7 @@ import app.vaultstickies.sync.text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.ui.AddImage
 import app.vaultstickies.widget.Widgets
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -31,7 +32,7 @@ sealed interface Screen {
     data object Trash : Screen
     data object Settings : Screen
     /** [id] is null for a new note. */
-    data class Editor(val id: String?, val checklist: Boolean = false, val key: Long = System.nanoTime()) : Screen
+    data class Editor(val id: String?, val checklist: Boolean = false, val add: AddImage? = null, val key: Long = System.nanoTime()) : Screen
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -246,6 +247,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The note an editor is showing; its id changes when the note is created or renamed. */
     class EditorHandle(@Volatile var id: String?) {
         @Volatile var createdHere = id == null
+        /** The photo or drawing the note was opened to add was asked for. */
+        var added = false
         /** What the editor's text started from; saves merge with changes made since. */
         @Volatile var base: Vault.Base? = null
     }

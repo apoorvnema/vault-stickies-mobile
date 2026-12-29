@@ -203,6 +203,11 @@ final class MarkdownTextView: UITextView, UITextViewDelegate {
         if !isFirstResponder { becomeFirstResponder() }
     }
 
+    /// The number of the line the cursor is on.
+    var cursorLine: Int {
+        (text as NSString).substring(to: min(selectedRange.location, (text as NSString).length)).components(separatedBy: "\n").count - 1
+    }
+
     /// Bold and the like: wraps the selection, or unwraps it when already marked.
     func wrapSelection(_ m: String) {
         let ns = text as NSString

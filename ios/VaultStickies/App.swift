@@ -130,6 +130,8 @@ final class AppRouter: ObservableObject {
     @Published var sheet: Sheet?
     @Published var alert: LinkAlert?
     @Published var pickingFolder = false
+    /// What the editor adds to a new note as soon as it opens.
+    var adding: AddImage?
 
     /// Opens the Files folder picker, closing a sheet first (a picker can't open over it).
     func pickFolder() {
@@ -142,8 +144,9 @@ final class AppRouter: ObservableObject {
     }
 
     /// Opens a new note (or checklist) in the editor.
-    func newNote(_ store: NoteStore, checklist: Bool = false) {
+    func newNote(_ store: NoteStore, checklist: Bool = false, add: AddImage? = nil) {
         sheet = nil
+        adding = add
         editing = store.create(color: "yellow", body: checklist ? "- [ ] " : "")
     }
 

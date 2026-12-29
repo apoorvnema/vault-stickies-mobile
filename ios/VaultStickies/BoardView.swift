@@ -103,9 +103,19 @@ struct BoardView: View {
                     .padding(.vertical, 14).padding(.leading, 16).contentShape(Rectangle())
             }
             Button { router.newNote(store, checklist: true) } label: {
-                Image(systemName: "checklist").font(.title3).padding(.horizontal, 14).padding(.vertical, 10)
+                Image(systemName: "checklist").font(.title3).padding(.horizontal, 10).padding(.vertical, 10)
             }
             .accessibilityLabel("New checklist")
+            Button { router.newNote(store, add: .drawing) } label: {
+                Image(systemName: "scribble").font(.title3).padding(.horizontal, 10).padding(.vertical, 10)
+            }
+            .accessibilityLabel("New drawing")
+            Menu {
+                AddImage.photoButtons { router.newNote(store, add: $0) }
+            } label: {
+                Image(systemName: "photo").font(.title3).padding(.leading, 10).padding(.trailing, 14).padding(.vertical, 10)
+            }
+            .accessibilityLabel("New note with photo")
         }
         .buttonStyle(.plain)
         .background(Color(light: 0xFFFFFF, dark: 0x302F2D), in: RoundedRectangle(cornerRadius: 12))

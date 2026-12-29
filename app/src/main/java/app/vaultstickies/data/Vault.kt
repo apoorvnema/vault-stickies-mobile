@@ -4,9 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import app.vaultstickies.note.Images
 import app.vaultstickies.note.NoteFormat
 import uniffi.vault_stickies_ffi.mergeBody
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -235,12 +239,15 @@ class Vault private constructor(private val context: Context?, private val fixed
     private fun Store.Entry.toSync(path: String) = SyncFile(path, size, modified)
 
     /**
-     * Notes only, like the desktop's list: hidden files (the board order, the
+     * Notes and their images only, like the desktop's list: hidden files (the board order, the
      * flags for taking turns with Obsidian) stay on this device. A flag that
      * changes on every sync would otherwise be uploaded every time and wake
      * the paired computer into another sync, forever.
      */
-    fun syncList(): List<SyncFile> = store().let { s -> notes(s, s.root).map { it.toSync(it.name) } }
+    fun syncList(): List<SyncFile> = store().let { s ->
+        val images = folder(s, s.root, Images.DIR)?.let { d -> s.children(d).filter { !it.isDir && Images.isImage(it.name) } }.orEmpty()
+        notes(s, s.root).map { it.toSync(it.name) } + images.map { it.toSync("${Images.DIR}/${it.name}") }
+    }
 
     /** False for a whole vault: its folders are not projects. */
     fun syncSubfolders(): Boolean = !isVaultRoot(store())
@@ -259,6 +266,7 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     /** Moves a note deleted on another device to `.trash`, as deleting it here does. */
     fun syncTrash(name: String): Unit = locked { s ->
+        if (Folders.folderOf(name) == Images.DIR && Images.isImage(name)) return@locked moveImage(s, Folders.fileOf(name), toTrash = true)
         val e = find(s, s.root, name) ?: return@locked
         forget(name)
         toTrash(s, name, e)
@@ -418,8 +426,12 @@ class Vault private constructor(private val context: Context?, private val fixed
         if (!unchanged || e == null) {
             // An edited note jumps back to the top of the board.
             if (p.body.trimEnd() != body.trimEnd()) forget(id)
+            val had = Images.embeds(p.body)
+            val has = Images.embeds(body)
             NoteFormat.applySave(p, body, color)
             s.write(ref, NoteFormat.compose(p))
+            bringBack(s, has - had)
+            dropUnused(s, had - has)
         }
         if (finalize && Folders.fileOf(id).startsWith(NoteFormat.PLACEHOLDER)) {
             val title = NoteFormat.safeName(NoteFormat.titleOf(p.body, ""))
@@ -503,6 +515,93 @@ class Vault private constructor(private val context: Context?, private val fixed
         return runCatching { io { s -> find(s, s.root, SyncStatus.FILE)?.let { SyncStatus.parse(s.read(it.ref)) } } }.getOrNull()
     }
 
+    // ------------------------------------------------------------ photos and drawings
+
+    /** Where images were found last, by file name: listing a picked folder is slow, and files don't change. */
+    @Volatile private var imageRefs: Map<String, String> = emptyMap()
+
+    /** Images are in the attachments folder, next to the notes (where Obsidian may put them), or in the trash. */
+    private fun findImages(s: Store): Map<String, String> = buildMap {
+        val trash = trashDir(s, create = false)
+        for (d in listOfNotNull(trash?.let { folder(s, it, Images.DIR) }, s.root, folder(s, s.root, Images.DIR))) {
+            for (e in s.children(d)) if (!e.isDir && Images.isImage(e.name)) put(e.name, e.ref)
+        }
+    }
+
+    /** An image's file, or null when it isn't on this device (yet). */
+    suspend fun readImage(file: String): ByteArray? = io { s ->
+        imageRefs[file]?.let { ref -> runCatching { s.readBytes(ref) }.getOrNull()?.let { return@io it } }
+        imageRefs = findImages(s)
+        imageRefs[file]?.let { s.readBytes(it) }
+    }
+
+    /** Adds an image; returns its file name. [kind] is `Photo` or `Drawing`. */
+    suspend fun addImage(kind: String, ext: String, data: ByteArray): String = write { s ->
+        require(data.size <= Images.MAX_BYTES) { "That image is too large (25 MB at most)." }
+        val file = Images.newName(kind, ext)
+        val ref = s.createFile(folder(s, s.root, Images.DIR, create = true)!!, file)
+        s.writeBytes(ref, data)
+        imageRefs = imageRefs + (file to ref)
+        file
+    }
+
+    /** Moves an image between the attachments folder and the trash; the copy's time is when it moved. */
+    private fun moveImage(s: Store, file: String, toTrash: Boolean) {
+        val trash = trashDir(s, create = toTrash) ?: return
+        val from = folder(s, if (toTrash) s.root else trash, Images.DIR) ?: return
+        val e = find(s, from, file) ?: return
+        val to = folder(s, if (toTrash) trash else s.root, Images.DIR, create = true)!!
+        if (find(s, to, file) == null) {
+            val ref = s.createFile(to, file)
+            s.writeBytes(ref, s.readBytes(e.ref))
+            imageRefs = imageRefs + (file to ref)
+        }
+        s.delete(e.ref)
+    }
+
+    private fun bringBack(s: Store, files: Set<String>) {
+        if (files.isEmpty() || trashDir(s, create = false)?.let { folder(s, it, Images.DIR) } == null) return
+        files.forEach { moveImage(s, it, toTrash = false) }
+    }
+
+    /** The images named by any note, in folders and the trash too. Fails when a note can't be read: then nothing is known to be unused. */
+    private fun inUse(s: Store): Set<String> {
+        val out = mutableSetOf<String>()
+        fun walk(dir: String, depth: Int) {
+            for (e in s.children(dir)) when {
+                e.isDir -> if (depth < 9 && (!e.name.startsWith(".") || e.name == TRASH) && e.name != Images.DIR) walk(e.ref, depth + 1)
+                e.name.endsWith(".md") -> out += Images.embeds(s.read(e.ref))
+            }
+        }
+        walk(s.root, 0)
+        return out
+    }
+
+    private val cleaning by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+
+    /**
+     * Moves those of [files] that no note shows any more to the trash. Reading
+     * every note takes a while in a large vault, so nothing waits for it.
+     */
+    private fun dropUnused(s: Store, files: Set<String>) {
+        val ours = files.filter(Images::isOurs)
+        if (ours.isEmpty()) return
+        fun unused() = runCatching { ours - inUse(s) }.getOrDefault(emptyList())
+        if (context == null) return unused().forEach { moveImage(s, it, toTrash = true) }
+        cleaning.launch {
+            val gone = unused()
+            if (gone.isNotEmpty()) runCatching { write { gone.forEach { moveImage(s, it, toTrash = true) } } }
+        }
+    }
+
+    /** Deletes images that have been in the trash since before [cutoff], unless a note still shows them. */
+    private fun purgeImages(s: Store, trash: String, cutoff: Long) {
+        val old = s.children(folder(s, trash, Images.DIR) ?: return).filter { !it.isDir && it.modified in 1 until cutoff }
+        if (old.isEmpty()) return
+        val used = runCatching { inUse(s) }.getOrNull() ?: return
+        for (e in old) runCatching { if (e.name in used) moveImage(s, e.name, toTrash = false) else s.delete(e.ref) }
+    }
+
     // ------------------------------------------------------------ trash
 
     suspend fun listTrash(): List<Note> = io { s ->
@@ -515,26 +614,39 @@ class Vault private constructor(private val context: Context?, private val fixed
         val e = find(s, trash, id) ?: error("Not in trash")
         // Back into the folder it was in.
         val nid = freePath(s, s.root, Folders.folderOf(id), NoteFormat.stem(Folders.fileOf(id)))
-        s.write(createFile(s, s.root, nid), s.read(e.ref))
+        val text = s.read(e.ref)
+        s.write(createFile(s, s.root, nid), text)
         s.delete(e.ref)
         removeEmptyFolders(s, trash, id)
+        bringBack(s, Images.embeds(text))
         nid
     }
 
     suspend fun deleteForever(id: String) = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
-        find(s, trash, id)?.let { s.delete(it.ref); removeEmptyFolders(s, trash, id) }
+        val e = find(s, trash, id) ?: return@write
+        val had = Images.embeds(s.read(e.ref))
+        s.delete(e.ref)
+        removeEmptyFolders(s, trash, id)
+        dropUnused(s, had)
     }
 
     suspend fun emptyTrash() = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
-        notes(s, trash).forEach { s.delete(it.ref); removeEmptyFolders(s, trash, it.name) }
+        val had = mutableSetOf<String>()
+        notes(s, trash).forEach { had += Images.embeds(s.read(it.ref)); s.delete(it.ref); removeEmptyFolders(s, trash, it.name) }
+        dropUnused(s, had)
     }
 
     /** Removes notes that have been in the trash for over 30 days. */
     suspend fun purgeOldTrash() = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
         val cutoff = System.currentTimeMillis() - TRASH_DAYS * 86_400_000L
-        notes(s, trash).filter { it.modified in 1 until cutoff }.forEach { runCatching { s.delete(it.ref); removeEmptyFolders(s, trash, it.name) } }
+        purgeImages(s, trash, cutoff)
+        val had = mutableSetOf<String>()
+        notes(s, trash).filter { it.modified in 1 until cutoff }.forEach {
+            runCatching { had += Images.embeds(s.read(it.ref)); s.delete(it.ref); removeEmptyFolders(s, trash, it.name) }
+        }
+        dropUnused(s, had)
     }
 }

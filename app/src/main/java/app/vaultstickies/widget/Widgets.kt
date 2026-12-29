@@ -15,7 +15,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import android.graphics.drawable.Icon
 import androidx.glance.ImageProvider
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.layout.ContentScale
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
@@ -273,6 +276,16 @@ fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) 
         is MdLine.Numbered -> Text("${line.number}. " + WidgetFit.text(line.text), style = style, maxLines = 3)
         is MdLine.Heading -> Text(WidgetFit.text(line.text), style = TextStyle(color = ink, fontSize = (size + 2).sp, fontWeight = FontWeight.Bold), maxLines = 2)
         is MdLine.Link -> Text("🔗 " + line.title.ifEmpty { hostOf(line.url) }.take(WidgetFit.MAX_TEXT), style = TextStyle(color = ink, fontSize = size.sp, textDecoration = TextDecoration.Underline), maxLines = 1)
+        is MdLine.Image -> {
+            val jpeg = LocalPics.current.byFile[line.file]
+            // Sent as the JPEG file, which takes far less room than its pixels.
+            if (jpeg == null) Text(WidgetFit.name(line.file), style = TextStyle(color = faint, fontSize = size.sp), maxLines = 1)
+            else androidx.glance.Image(
+                ImageProvider(Icon.createWithData(jpeg, 0, jpeg.size)), WidgetFit.name(line.file),
+                modifier = GlanceModifier.fillMaxWidth().height(120.dp).cornerRadius(8.dp).padding(vertical = 2.dp),
+                contentScale = ContentScale.Crop,
+            )
+        }
         is MdLine.Rule -> Spacer(GlanceModifier.height(6.dp))
         is MdLine.Blank -> Spacer(GlanceModifier.height(4.dp))
         is MdLine.Text -> Text(WidgetFit.text(line.text), style = style, maxLines = 4)
