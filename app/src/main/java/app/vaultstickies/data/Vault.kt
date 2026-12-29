@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.note.Remind
 import uniffi.vault_stickies_ffi.BoardCard
 import uniffi.vault_stickies_ffi.arrangeBoard
 import uniffi.vault_stickies_ffi.boardKey
@@ -15,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDateTime
 
 data class Note(
     /** The file name, e.g. `Groceries.md` (same id the desktop app uses). */
@@ -27,6 +29,8 @@ data class Note(
     val pinned: Boolean,
     /** Its place on the board: higher keys come first. */
     val key: Long = modified,
+    /** The whole note's reminder; those of its items are in the text. */
+    val reminder: LocalDateTime? = null,
 )
 
 /**
@@ -151,6 +155,7 @@ class Vault private constructor(private val context: Context?, private val fixed
             modified = e.modified,
             pinned = NoteFormat.isPinned(p.fm),
             key = runCatching { boardKey(NoteFormat.fmGet(p.fm, "order"), updated, e.modified) }.getOrDefault(e.modified),
+            reminder = Remind.parse(NoteFormat.fmGet(p.fm, Remind.KEY)),
         )
     }.getOrNull()
 
@@ -360,6 +365,30 @@ class Vault private constructor(private val context: Context?, private val fixed
         val e = find(s, s.root, id) ?: return@write
         val p = NoteFormat.parse(s.read(e.ref))
         s.write(e.ref, NoteFormat.compose(NoteFormat.setPinned(p, pinned)))
+    }
+
+    /** Sets the whole note's reminder, or removes it. */
+    suspend fun setReminder(id: String, at: LocalDateTime?) = write { s ->
+        val e = find(s, s.root, id) ?: return@write
+        val p = NoteFormat.parse(s.read(e.ref))
+        s.write(e.ref, NoteFormat.compose(NoteFormat.setReminder(p, at)))
+    }
+
+    /**
+     * Answers the reminder set to [was] on the item [text], or on the whole
+     * note when that is null: removes it, or moves it to [to]. [tick] ticks the
+     * item. Nothing happens when it was changed or removed meanwhile.
+     */
+    suspend fun answerReminder(id: String, text: String?, was: LocalDateTime, to: LocalDateTime?, tick: Boolean) = write { s ->
+        val e = find(s, s.root, id) ?: return@write
+        val p = NoteFormat.parse(readSettled(s, e.ref))
+        if (text == null) {
+            if (Remind.parse(NoteFormat.fmGet(p.fm, Remind.KEY)) != was) return@write
+            NoteFormat.setReminder(p, to)
+        } else {
+            NoteFormat.applySave(p, Remind.changeItem(p.body, text, was, to, tick) ?: return@write, null)
+        }
+        s.write(e.ref, NoteFormat.compose(p))
     }
 
     /**

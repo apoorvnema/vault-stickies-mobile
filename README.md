@@ -29,6 +29,19 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
   - Enter continues a list; Enter on an empty item ends it; Backspace at the
     start removes the box, bullet or heading.
   - A pasted link becomes a preview card and is saved as `[Page title](url)`.
+- Reminders, like Keep's, on a whole note (the bell at the top of the editor, or
+  **Remind me…** in a card's or sticky's menu) or on one checklist item (the
+  bell in the format bar). Tap a reminder to change or remove it.
+  - The alert has **Stop**, **Snooze 10 min** and, for an item, **Done**, which
+    ticks it. Swiping it away or tapping it (which opens the note) stops it too.
+  - Reminders are part of the notes, in the desktop app's format, so every
+    device alerts for them, also offline, and an answer on one device ends the
+    alert on the others once they have synced. After an alert this phone syncs
+    at once and after 1, 3 and 10 minutes, to notice that soon.
+  - A reminder set on another device just before its time can be late here: in
+    the background the phone syncs every 15 minutes, or less often when Android
+    saves power.
+  - Android 13 and later ask you to allow notifications when there is a first reminder.
 - Floating stickies, like the desktop: a note in its own small window over
   other apps. Open one from a card's long-press menu or the editor's ⋮ menu
   (**Open as sticky**), or ⋮ → **New sticky** / **Show stickies** on the board.

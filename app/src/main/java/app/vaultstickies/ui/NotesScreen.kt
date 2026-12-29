@@ -101,6 +101,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
         onPin = { vm.setPinned(id, it) },
         onColor = { vm.setColor(id, it) },
         onDelete = { vm.delete(id) },
+        onRemind = { vm.setReminder(id, it) },
         onFloat = { vm.float(id) },
         menuOpen = menuFor == id,
         onMenu = { menuFor = if (it) id else null },

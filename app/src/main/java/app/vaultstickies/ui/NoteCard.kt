@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.AddAlert
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PushPin
@@ -41,10 +43,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vaultstickies.data.Note
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.note.Remind
+import app.vaultstickies.remind.pickReminder
+import java.time.LocalDateTime
 
 private const val MAX_LINES = 40
 /** Card text is cut off here with a fade, like the desktop board, so the grid stays even. */
@@ -56,6 +62,7 @@ class CardActions(
     val onPin: (Boolean) -> Unit,
     val onColor: (String) -> Unit,
     val onDelete: () -> Unit,
+    val onRemind: (LocalDateTime?) -> Unit,
     /** The long-press menu; the board opens it when a long press ends without a drag. */
     val onFloat: (() -> Unit)? = null,
     val menuOpen: Boolean = false,
@@ -106,6 +113,7 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                     )
                 }
             }
+            note.reminder?.let { ReminderChip(it, p, Modifier.padding(top = 4.dp)) }
             if (note.updated.isNotEmpty()) {
                 Text(note.updated, color = p.faint, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
             }
@@ -133,6 +141,12 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                     leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                     onClick = { setMenu(false); actions.onPin(!note.pinned) },
                 )
+                val context = LocalContext.current
+                DropdownMenuItem(
+                    text = { Text("Remind me…") },
+                    leadingIcon = { Icon(Icons.Outlined.AddAlert, null) },
+                    onClick = { setMenu(false); pickReminder(context, "Remind me of this note", note.reminder, actions.onRemind) },
+                )
                 actions.onFloat?.let { f ->
                     DropdownMenuItem(
                         text = { Text("Open as sticky") },
@@ -148,6 +162,21 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                 )
             }
         }
+    }
+}
+
+/** When a note or item reminds. Faded once that has passed, or [off]: a ticked item doesn't remind. */
+@Composable
+fun ReminderChip(at: LocalDateTime, p: Paper, modifier: Modifier = Modifier, off: Boolean = false, onClick: (() -> Unit)? = null) {
+    val faded = off || at <= LocalDateTime.now()
+    Row(
+        modifier.clip(RoundedCornerShape(10.dp)).background(p.ink.copy(alpha = 0.08f))
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "Change reminder", onClick = onClick) else Modifier)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Alarm, "Reminder", tint = p.faint, modifier = Modifier.size(12.dp))
+        Text(Remind.label(at), color = if (faded) p.faint else p.ink, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(start = 3.dp))
     }
 }
 
@@ -173,13 +202,16 @@ fun MdLineView(line: MdLine, p: Paper, compact: Boolean, onText: () -> Unit, onT
                 modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { onToggle(line.index, line.text) }
                     .padding(top = 1.dp, end = 6.dp).size(17.dp),
             )
-            Text(
-                inlineMd(line.text, p.ink),
-                color = if (line.done) p.faint else p.ink,
-                fontSize = size, lineHeight = lh,
-                textDecoration = if (line.done) TextDecoration.LineThrough else null,
-                modifier = Modifier.weight(1f).clickable(interactionSource = null, indication = null, onClick = onText),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    inlineMd(Remind.strip(line.text), p.ink),
+                    color = if (line.done) p.faint else p.ink,
+                    fontSize = size, lineHeight = lh,
+                    textDecoration = if (line.done) TextDecoration.LineThrough else null,
+                    modifier = Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClick = onText),
+                )
+                Remind.of(line.text)?.let { ReminderChip(it, p, Modifier.padding(vertical = 2.dp), off = line.done) }
+            }
         }
         is MdLine.Bullet -> Row(Modifier.padding(start = (line.indent * 6).dp)) {
             Text("•", color = p.ink, fontSize = size, modifier = Modifier.padding(end = 8.dp))

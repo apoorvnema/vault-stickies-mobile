@@ -62,6 +62,9 @@ final class SyncService: ObservableObject {
     private var active = false
     private var watcher: Task<Void, Never>?
 
+    /// Called after a sync changed notes here, before a sync in the background ends.
+    var afterChange: (() async -> Void)?
+
     init(store: NoteStore) {
         self.store = store
         let d = UserDefaults.standard
@@ -302,7 +305,10 @@ final class SyncService: ObservableObject {
                 msg = ["Couldn't sync with \(s.peerName.isEmpty ? "your computer" : s.peerName): \(e)", summary].compactMap { $0 }.joined(separator: ". ")
             }
             setStatus { $0.syncing = false; $0.lastOk = Date(); $0.lastError = nil; $0.message = msg }
-            if changed { store.reload() }
+            if changed {
+                store.reload()
+                await afterChange?()
+            }
         case let .failed(m, offline):
             let off = s.backend == "peer" ? "Computer not reachable (same Wi-Fi? app running?)" : "No connection"
             setStatus { $0.syncing = false; $0.lastError = Date(); $0.message = offline ? off : m }
