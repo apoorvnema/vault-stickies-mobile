@@ -160,4 +160,19 @@ class EditorTest {
         assertEquals(Kind.LINK, st.lines[0].kind)
         assertEquals("https://example.com/page", st.body())
     }
+
+    @Test
+    fun reloadingKeepsTheCursorOnItsLine() {
+        val s = EditorState()
+        s.load("- [ ] milk\n- [ ] eggs")
+        s.focused = s.lines[1].key
+        s.lines[1].value = s.lines[1].value.copy(selection = TextRange(2))
+        s.reload("- [ ] tea\n- [ ] milk\n- [ ] eggs")
+        assertEquals(s.lines[2].key, s.pendingFocus)
+        assertEquals(TextRange(2), s.lines[2].value.selection)
+        // Not being edited: no focus is taken.
+        val t = EditorState()
+        t.load("one"); t.reload("two")
+        assertEquals(null, t.pendingFocus)
+    }
 }

@@ -318,6 +318,13 @@ pub fn sync_folder(folder: Arc<dyn NoteFolder>, remote: RemoteSettings, opts: Sy
     run(&ForeignStore(folder), remote, opts, &state_path)
 }
 
+/// Merges two edits of a note's text (no frontmatter) that started from
+/// `base`, checklists item by item. `None`: they overlap, keep both.
+#[uniffi::export]
+pub fn merge_body(base: String, ours: String, theirs: String) -> Option<String> {
+    vault_stickies_sync::merge::merge_body(&base, &ours, &theirs)
+}
+
 /// Syncs a plain directory (the app's own storage).
 #[uniffi::export]
 pub fn sync_dir(dir: String, remote: RemoteSettings, opts: SyncOptions, state_path: String) -> Result<SyncResult, SyncException> {

@@ -100,6 +100,18 @@ class EditorState {
         slash = null
     }
 
+    /** Loads a version changed elsewhere, keeping the cursor on the same line of text. */
+    fun reload(body: String) {
+        val at = index(focused)
+        val old = lines.getOrNull(at)
+        val nth = if (old == null) 0 else lines.take(at).count { it.text == old.text }
+        load(body)
+        if (old == null) return
+        val same = lines.filter { it.text == old.text }
+        val line = same.getOrNull(nth) ?: same.lastOrNull() ?: lines[at.coerceAtMost(lines.lastIndex)]
+        focus(line, old.value.selection.start)
+    }
+
     private fun markdown() = lines.joinToString("\n") { it.markdown() }.trimEnd()
 
     /** The note's Markdown. Until something is edited it is the text as loaded, so opening a note never reorders its file. */

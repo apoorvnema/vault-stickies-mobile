@@ -154,6 +154,8 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
         var raw by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
         /** The note as last read or written, to save only real changes. */
         private var saved = "" to initialColor
+        /** What the text here started from; saves merge with changes made since. */
+        private var base: Vault.Base? = null
         private val key = id ?: "new-${newCount++}"
 
         val params = WindowManager.LayoutParams(
@@ -220,6 +222,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                 }
                 state.load(n.body); color = n.color; pinned = n.pinned
                 saved = n.body to n.color
+                base = Vault.Base(n.body, n.color)
                 loaded = true
             }
         }
@@ -230,15 +233,23 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             if (!loaded || (body() to color) != saved) return
             val before = saved
             saves.launch {
-                val n = runCatching { vault.read(nid) }.getOrNull() ?: return@launch
+                // Not while a save is on its way: that would read the old text.
+                val n = saveLock.withLock { runCatching { vault.read(nid) }.getOrNull() } ?: return@launch
                 // Only if nothing changed here meanwhile (typing, a color picked).
                 if ((body() to color) != before || saved != before) return@launch
-                if (n.body != before.first) {
-                    state.load(n.body); if (rawMode) raw = androidx.compose.ui.text.input.TextFieldValue(n.body)
-                }
-                color = n.color; pinned = n.pinned
-                saved = n.body to n.color
+                pinned = n.pinned
+                show(n.body, n.color)
             }
+        }
+
+        /** Shows the text now in the file. */
+        private fun show(text: String, c: String) {
+            if (!NoteFormat.sameText(text, body())) {
+                if (rawMode) raw = raw.copy(text = text) else state.reload(text)
+            }
+            color = c
+            saved = body() to c
+            base = Vault.Base(text, c)
         }
 
         fun body() = if (rawMode) raw.text.trimEnd() else state.body()
@@ -258,6 +269,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                             val nid = vault.create(c, b)
                             if (pinned) vault.setPinned(nid, true)
                             id = nid
+                            base = Vault.Base(b, c)
                             prefs.add(nid)
                             prefs.geom(nid, geom())
                         } else if (finalize && createdHere && NoteFormat.isEffectivelyEmpty(b)) {
@@ -265,8 +277,12 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                             prefs.remove(cur)
                             id = null
                         } else {
-                            val nid = vault.save(cur, b, c, finalize)
-                            if (nid != cur) { prefs.rename(cur, nid); id = nid }
+                            val r = vault.saveFrom(base, cur, b, c, finalize)
+                            if (r.id != cur) { prefs.rename(cur, r.id); id = r.id }
+                            // Typed on meanwhile? Then the next save merges again, from what was sent here.
+                            base = Vault.Base(b, c)
+                            if ((body() to color) == (b to c) && (r.color != c || !NoteFormat.sameText(r.body, b))) show(r.body, r.color)
+                            if (r.copy != null) toast("This note was also changed elsewhere. That version was saved as a separate note.")
                         }
                     }.onFailure { toast("Couldn't save: ${it.message}") }
                 }

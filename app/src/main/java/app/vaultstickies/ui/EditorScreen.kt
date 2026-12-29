@@ -89,6 +89,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
+import app.vaultstickies.data.Vault
 import app.vaultstickies.note.NoteFormat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -115,9 +116,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     var showColors by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var saved by remember(screen.key) { mutableStateOf("" to "") }
-    /** The note as it was last seen in its file, to notice changes made elsewhere. */
-    var disk by remember(screen.key) { mutableStateOf<Pair<String, String>?>(null) }
-    /** Saves started here whose result isn't in [disk] yet. */
+    /** Saves started here that haven't finished. */
     var ownWrites by remember(screen.key) { mutableIntStateOf(0) }
 
     val scope = rememberCoroutineScope()
@@ -133,12 +132,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         if (!finalize) {
             ownWrites++
             scope.launch {
-                try {
-                    job.join()
-                    val id = handle.id
-                    val n = if (id != null) runCatching { vm.vault.read(id) }.getOrNull() else null
-                    if (n != null) disk = n.body to n.color
-                } finally { ownWrites-- }
+                try { job.join() } finally { ownWrites-- }
             }
         }
         return job
@@ -171,7 +165,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             state.load(n.body)
             color = n.color; pinned = n.pinned; updated = n.updated
             saved = n.body to n.color
-            disk = saved
+            handle.base = Vault.Base(n.body, n.color)
         } else {
             state.load(if (screen.checklist) "- [ ] " else "")
             saved = "" to color
@@ -197,25 +191,18 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         merge(ticks, CloudSync.changes.drop(1).map { }).collect {
             if (ownWrites > 0) return@collect
             val id = handle.id ?: return@collect
+            val base = handle.base ?: return@collect
             val n = runCatching { vm.vault.read(id) }.getOrNull() ?: return@collect
-            if (ownWrites > 0 || handle.id != id) return@collect
-            val now = n.body to n.color
-            val seen = disk
-            disk = now
-            if (seen == null || now == seen) return@collect
-            val local = body() to color
-            if (local == now) { saved = now; return@collect }
-            if (local == saved) {
-                // Nothing typed here since the last save: show the new version.
-                if (rawMode) rawText = TextFieldValue(n.body) else state.load(n.body)
-                color = n.color; pinned = n.pinned; updated = n.updated
-                saved = now
-            } else {
-                // Edited on both sides: keep typing here, save theirs as its own note.
-                runCatching { vm.vault.create(n.color, n.body) }
-                vm.refresh()
-                vm.error = "This note was also changed on another device. That version was saved as a separate note."
+            if (ownWrites > 0 || handle.id != id || handle.base !== base) return@collect
+            if (NoteFormat.sameText(n.body, base.body) && n.color == base.color) return@collect
+            // Something typed here isn't saved yet: its save merges the two.
+            if ((body() to color) != saved) return@collect
+            if (!NoteFormat.sameText(n.body, base.body)) {
+                if (rawMode) rawText = rawText.copy(text = n.body) else state.reload(n.body)
             }
+            color = n.color; pinned = n.pinned; updated = n.updated
+            saved = body() to n.color
+            handle.base = Vault.Base(n.body, n.color)
         }
     }
 

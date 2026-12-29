@@ -246,6 +246,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The note an editor is showing; its id changes when the note is created or renamed. */
     class EditorHandle(@Volatile var id: String?) {
         @Volatile var createdHere = id == null
+        /** What the editor's text started from; saves merge with changes made since. */
+        @Volatile var base: Vault.Base? = null
     }
 
     private val saveLock = Mutex()
@@ -262,11 +264,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val nid = vault.create(color, body)
                 if (pinned) vault.setPinned(nid, true)
                 h.id = nid
+                h.base = Vault.Base(body, color)
             } else if (finalize && h.createdHere && NoteFormat.isEffectivelyEmpty(body)) {
                 vault.delete(id, discardIfEmpty = true)
                 h.id = null
             } else {
-                h.id = vault.save(id, body, color, finalize)
+                val r = vault.saveFrom(h.base, id, body, color, finalize)
+                h.id = r.id
+                // The editor still holds what it sent, whatever the file now says.
+                h.base = Vault.Base(body, color)
+                if (r.copy != null) error = "This note was also changed elsewhere. That version was saved as a separate note."
             }
         }
     }
