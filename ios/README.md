@@ -52,6 +52,12 @@ Stickies Bridge plugin in that vault, the board shows Obsidian's last sync,
 and tapping it (or pulling down) asks Obsidian to sync. When the app also
 syncs by itself, it takes turns with Obsidian, as on Android.
 
+## Photos and drawings
+
+Tap **＋** in a note, or the buttons in the **Take a note…** bar, to take a
+photo, add images or draw. Tap a drawing to change it. They work as on Android,
+and the files are in the `attachments` folder of your notes.
+
 ## Sync
 
 Open **⋯ › Settings › Sync**. The settings are the same as on Android:

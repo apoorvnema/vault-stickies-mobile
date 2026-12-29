@@ -49,6 +49,8 @@ final class NoteStore: ObservableObject {
     /// The projects (without their journals); nil when the notes folder is a whole vault, which has none.
     @Published private(set) var projects: [String]?
     @Published private(set) var trash: [Note] = []
+    /// Goes up with every reload, so that a missing image looks for its file again.
+    @Published private(set) var version = 0
     /// Nil until a storage location is chosen (the setup screen shows then).
     @Published private(set) var mode: StorageMode?
     /// Where notes are kept, for display ("App storage", "Obsidian › Vault › Sticky").
@@ -289,6 +291,7 @@ final class NoteStore: ObservableObject {
     /// Notes in board order: pinned first; notes placed by hand keep their
     /// place; the rest (new or just edited) come first, newest first.
     func reload() {
+        version += 1
         guard mode != nil else { notes = []; board = []; projects = nil; trash = []; return }
         let folders = Folders.all(in: dir)
         projects = Folders.isVaultRoot(dir) ? nil : folders.filter { !Folders.isJournalFolder($0) }
@@ -386,9 +389,14 @@ final class NoteStore: ObservableObject {
             if !unchanged || existing == nil {
                 // An edited note jumps back to the top of the board.
                 if NoteFormat.trimEnd(p.body) != NoteFormat.trimEnd(body) { forget(id) }
+                let had = Images.embeds(p.body), has = Images.embeds(body)
                 NoteFormat.applySave(&p, body: body, color: color)
-                try? write(url, NoteFormat.compose(p))
                 touched = true
+                // A note that couldn't be written still shows its old images.
+                if (try? write(url, NoteFormat.compose(p))) != nil {
+                    Images.bringBack(has.subtracting(had), in: dir)
+                    Images.dropUnused(had.subtracting(has), in: dir)
+                }
             }
             if finalize && Folders.fileOf(id).hasPrefix(NoteFormat.placeholder) {
                 let title = NoteFormat.safeName(NoteFormat.titleOf(p.body, fallback: ""))
@@ -615,36 +623,43 @@ final class NoteStore: ObservableObject {
             let n = Folders.freePath(in: dir, folder: Folders.folderOf(was), base: NoteFormat.stem(Folders.fileOf(was)))
             try? Folders.move(trashDir.appendingPathComponent(id), dir.appendingPathComponent(n))
             Folders.removeEmpty(in: trashDir, around: id)
+            Images.bringBack(Images.embeds(load(n, in: dir)?.body ?? ""), in: dir)
             return n
         }
         changed()
         return nid
     }
 
-    private func removeTrashed(_ id: String) {
-        try? fm.removeItem(at: trashDir.appendingPathComponent(id))
-        Folders.removeEmpty(in: trashDir, around: id)
+    /// Deletes notes from the trash for good, and the images only they showed.
+    private func removeTrashed(_ ids: [String]) {
+        var had = Set<String>()
+        for id in ids {
+            had.formUnion(Images.embeds(load(id, in: trashDir)?.body ?? ""))
+            try? fm.removeItem(at: trashDir.appendingPathComponent(id))
+            Folders.removeEmpty(in: trashDir, around: id)
+        }
+        Images.dropUnused(had, in: dir)
     }
 
     func deleteForever(_ id: String) {
-        locked { removeTrashed(id) }
-        reload()
+        locked { removeTrashed([id]) }
+        changed()
     }
 
     func emptyTrash() {
-        locked { noteIds(in: trashDir).forEach(removeTrashed) }
-        reload()
+        locked { removeTrashed(noteIds(in: trashDir)) }
+        changed()
     }
 
     /// Removes notes that have been in the trash for over 30 days.
     func purgeOldTrash() {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         locked {
-            for id in noteIds(in: trashDir) {
+            Images.purge(in: dir, before: cutoff)
+            removeTrashed(noteIds(in: trashDir).filter { id in
                 let u = trashDir.appendingPathComponent(id)
-                let mod = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-                if mod < cutoff { removeTrashed(id) }
-            }
+                return ((try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()) < cutoff
+            })
         }
         reload()
     }

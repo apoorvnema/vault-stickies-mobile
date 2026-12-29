@@ -90,7 +90,7 @@ object NoteFormat {
 
     fun titleOf(body: String, fallback: String): String {
         for (line in body.split("\n")) {
-            var t = line.trim().trimStart { it in "#->* " }
+            var t = Images.without(line).trim().trimStart { it in "#->* " }
             for (p in listOf("[ ] ", "[x] ", "[X] ")) t = t.removePrefix(p)
             t = Remind.strip(t)
             t = t.replace("**", "").replace("~~", "").replace("==", "").trim()

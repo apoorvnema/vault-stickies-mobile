@@ -8,6 +8,8 @@ enum MdLine: Equatable {
     case numbered(index: Int, number: String, text: String)
     case heading(index: Int, level: Int, text: String)
     case link(index: Int, title: String, url: String)
+    /// A photo or drawing on a line of its own; `file` is its name.
+    case image(index: Int, file: String)
     case rule(index: Int)
     case blank(index: Int)
     case text(index: Int, text: String)
@@ -18,7 +20,7 @@ enum MdLine: Equatable {
     var index: Int {
         switch self {
         case let .task(i, _, _, _), let .bullet(i, _, _), let .numbered(i, _, _), let .heading(i, _, _), let .link(i, _, _): return i
-        case let .rule(i), let .blank(i), let .text(i, _): return i
+        case let .rule(i), let .blank(i), let .text(i, _), let .image(i, _): return i
         }
     }
 
@@ -61,6 +63,7 @@ enum MdLine: Equatable {
     /// Splits a body into lines, the way the desktop and Android render it.
     static func parse(_ body: String) -> [MdLine] {
         body.components(separatedBy: "\n").enumerated().map { i, ln in
+            if let f = Images.only(ln) { return .image(index: i, file: f) }
             if let g = groups(taskLine, ln) { return .task(index: i, indent: g[1].count, done: g[3] != " ", text: g[4]) }
             if let g = groups(bulletLine, ln) { return .bullet(index: i, indent: g[1].count, text: g[3]) }
             if let g = groups(numberedLine, ln) { return .numbered(index: i, number: g[1], text: g[2]) }
@@ -149,6 +152,9 @@ struct MdLineView: View {
     let paper: Paper
     let compact: Bool
     var onToggle: ((Int) -> Void)?
+    var onImage: ((String) -> Void)?
+    /// Gets the line of an image to take out of the note.
+    var onRemoveImage: ((Int) -> Void)?
     /// Changes the reminder of the item on this line.
     var onRemind: ((Int) -> Void)?
 
@@ -207,6 +213,10 @@ struct MdLineView: View {
                 .padding(.top, 2)
         case let .link(_, title, url):
             LinkCard(url: url, title: title, paper: paper, compact: compact)
+        case let .image(i, file):
+            NoteImage(file: file, paper: paper, compact: compact,
+                      onTap: onImage.map { f in { f(file) } }, onRemove: onRemoveImage.map { f in { f(i) } })
+                .id(file)
         case .rule:
             Divider().overlay(paper.faint.opacity(0.3)).padding(.vertical, 4)
         case .blank:
