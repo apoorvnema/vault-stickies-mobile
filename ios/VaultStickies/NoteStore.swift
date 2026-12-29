@@ -382,26 +382,102 @@ final class NoteStore: ObservableObject {
         return id
     }
 
+    /// What an editor's text started from: the note as it was when loaded or last saved there.
+    struct Base: Equatable {
+        let body: String
+        let color: String
+    }
+
+    /// The outcome of `saveFrom`: the (possibly new) id and what the file now
+    /// holds, which differs from what was sent when the note was also changed
+    /// elsewhere. `copy` names the other version when both changed the same lines.
+    struct Saved: Equatable {
+        let id: String
+        let body: String
+        let color: String
+        var copy: String?
+    }
+
+    /// A note's text. Obsidian empties a file before it fills it again, so an empty one gets a moment to settle.
+    private func readSettled(_ url: URL) -> String? {
+        for _ in 0..<3 {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            if !text.isEmpty { return text }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// Writes another version of a note next to it. Returns its id, or nil when that failed.
+    private func writeCopy(of id: String, _ text: String) -> String? {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HH-mm"
+        let base = "\(NoteFormat.stem(id)) (conflict \(stamp.string(from: Date())))"
+        var name = base + ".md"
+        var i = 2
+        while fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
+            name = "\(base) \(i).md"
+            i += 1
+        }
+        return (try? write(dir.appendingPathComponent(name), text)) != nil ? name : nil
+    }
+
     /// Saves a note's body and color. With `finalize`, a note that still has a
     /// placeholder name (`Sticky 20…`) is renamed after its first line.
     /// Returns the (possibly new) id.
     @discardableResult
     func save(_ id: String, body: String, color: String?, finalize: Bool = false) -> String {
+        saveFrom(nil, id, body: body, color: color, finalize: finalize)?.id ?? id
+    }
+
+    /// `save` for an editor that started from `base`. If the file changed
+    /// since, the two edits are merged; if they overlap, the editor's text
+    /// keeps the note and the other version becomes a note of its own.
+    /// Returns nil when nothing could be saved: the editor still holds the only copy.
+    @discardableResult
+    func saveFrom(_ base: Base?, _ id: String, body sent: String, color chosen: String?, finalize: Bool = false) -> Saved? {
         var touched = false
-        let nid: String = locked {
+        let saved: Saved? = locked { () -> Saved? in
             let url = dir.appendingPathComponent(id)
-            let existing = try? String(contentsOf: url, encoding: .utf8)
+            let existing = readSettled(url)
             var p = existing.map(NoteFormat.parse) ?? NoteFormat.Parsed(fm: [], body: "", tail: "")
+            var body = sent
+            var color = chosen
+            var copy: String?
+            if existing == nil {
+                // Deleted elsewhere while it was only being looked at: it stays deleted.
+                let typed = base.map { !NoteFormat.sameText($0.body, sent) } ?? true
+                if !typed { return Saved(id: id, body: sent, color: chosen ?? "yellow") }
+                if fm.fileExists(atPath: url.path) {
+                    // There, but it can't be read: never write over what may be in it.
+                    // The last save of an editor puts its text in a note of its own.
+                    guard finalize, let other = writeCopy(of: id, NoteFormat.compose(NoteFormat.newNote(color: chosen ?? "yellow", body: sent))) else { return nil }
+                    touched = true
+                    return Saved(id: id, body: sent, color: chosen ?? "yellow", copy: other)
+                }
+            } else if let base {
+                if !NoteFormat.sameText(p.body, base.body) && !NoteFormat.sameText(p.body, sent) {
+                    if let merged = mergeBody(base: NoteFormat.tidy(base.body), ours: NoteFormat.tidy(sent), theirs: NoteFormat.tidy(p.body)) {
+                        body = NoteFormat.trimEnd(merged)
+                    } else {
+                        guard let other = writeCopy(of: id, NoteFormat.compose(p)) else { return nil }
+                        copy = other
+                        touched = true
+                    }
+                }
+                // A color this editor didn't touch stays as it is in the file.
+                if color == base.color { color = nil }
+            }
             let unchanged = NoteFormat.trimEnd(p.body) == NoteFormat.trimEnd(body) && (color == nil || color == NoteFormat.colorOf(p.fm))
             if !unchanged || existing == nil {
                 let had = Images.embeds(p.body), has = Images.embeds(body)
                 NoteFormat.applySave(&p, body: body, color: color)
-                touched = true
                 // A note that couldn't be written still shows its old images.
-                if (try? write(url, NoteFormat.compose(p))) != nil {
-                    Images.bringBack(has.subtracting(had), in: dir)
-                    Images.dropUnused(had.subtracting(has), in: dir)
-                }
+                guard (try? write(url, NoteFormat.compose(p))) != nil else { return nil }
+                touched = true
+                Images.bringBack(has.subtracting(had), in: dir)
+                Images.dropUnused(had.subtracting(has), in: dir)
             }
             if finalize && Folders.fileOf(id).hasPrefix(NoteFormat.placeholder) {
                 let title = NoteFormat.safeName(NoteFormat.titleOf(p.body, fallback: ""))
@@ -409,29 +485,33 @@ final class NoteStore: ObservableObject {
                     let n = Folders.freePath(in: dir, folder: Folders.folderOf(id), base: title)
                     if (try? fm.moveItem(at: url, to: dir.appendingPathComponent(n))) != nil {
                         touched = true
-                        return n
+                        return Saved(id: n, body: body, color: NoteFormat.colorOf(p.fm), copy: copy)
                     }
                 }
             }
-            return id
+            return Saved(id: id, body: body, color: NoteFormat.colorOf(p.fm), copy: copy)
         }
         if touched { changed() }
-        return nid
+        return saved
     }
 
     /// Saves a journal's page, which has a file only while it has text. A new
     /// page takes the journal's pin, and a reminder picked before it was written.
-    func savePage(_ id: String, body: String, color: String, pinned: Bool, reminder: Date?, finalize: Bool = false) {
+    /// Merges like `saveFrom`; for a page that wasn't there yet, `base` is empty.
+    @discardableResult
+    func savePage(_ id: String, from base: Base? = nil, body: String, color: String, pinned: Bool, reminder: Date?, finalize: Bool = false) -> Saved? {
         let fresh = !fm.fileExists(atPath: dir.appendingPathComponent(id).path)
         if NoteFormat.isEffectivelyEmpty(body) {
-            guard !fresh else { return }
-            save(id, body: body, color: color)
-            if finalize { delete(id, discardIfEmpty: true) }
-            return
+            guard !fresh else { return Saved(id: id, body: body, color: color) }
+            let r = saveFrom(base, id, body: body, color: color)
+            // Unless it was filled elsewhere meanwhile.
+            if finalize, let r, NoteFormat.isEffectivelyEmpty(r.body) { delete(id, discardIfEmpty: true) }
+            return r
         }
-        save(id, body: body, color: color)
+        let r = saveFrom(base, id, body: body, color: color)
         if fresh && pinned { setPinned(id, true) }
         if fresh, let reminder { setReminder(id, reminder) }
+        return r
     }
 
     func setPinned(_ id: String, _ pinned: Bool) {
@@ -466,7 +546,7 @@ final class NoteStore: ObservableObject {
         guard let n = note(id) else { return }
         if let text {
             guard let body = Remind.changeItem(n.body, text: text, was: was, to: to, tick: tick) else { return }
-            save(id, body: body, color: nil)
+            saveFrom(Base(body: n.body, color: n.color), id, body: body, color: nil)
         } else if n.reminder == was {
             setReminder(id, to)
         }
@@ -474,13 +554,16 @@ final class NoteStore: ObservableObject {
 
     func setColor(_ id: String, _ color: String) {
         guard let id = fileId(id), let n = note(id) else { return }
-        save(id, body: n.body, color: color)
+        saveFrom(Base(body: n.body, color: n.color), id, body: n.body, color: color)
     }
 
-    /// Ticks or unticks the task on body line `line`.
+    /// Ticks or unticks the task on line `line` of the note as the board shows
+    /// it. The file may have changed since: the tick is merged into it.
     func toggleTask(_ id: String, line: Int) {
-        guard let id = fileId(id), let n = note(id) else { return }
-        save(id, body: NoteFormat.toggleTask(n.body, line: line), color: nil)
+        // A journal shows its latest page.
+        guard let n = notes.first(where: { $0.id == id }) ?? board.first(where: { $0.id == id }) ?? note(id),
+              let file = n.pages?.first?.id ?? fileId(id) else { return }
+        saveFrom(Base(body: n.body, color: n.color), file, body: NoteFormat.toggleTask(n.body, line: line), color: nil)
     }
 
     /// Moves a note to `.trash` and returns its name there; an empty note is

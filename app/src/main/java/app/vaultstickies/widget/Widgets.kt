@@ -291,7 +291,7 @@ fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) 
             )
         }
         is MdLine.Bullet -> Text("•  " + WidgetFit.text(line.text), style = style, maxLines = 3, modifier = GlanceModifier.padding(start = (line.indent * 6).dp))
-        is MdLine.Numbered -> Text("${line.number}. " + WidgetFit.text(line.text), style = style, maxLines = 3)
+        is MdLine.Numbered -> Text("${line.number}${line.delim} " + WidgetFit.text(line.text), style = style, maxLines = 3, modifier = GlanceModifier.padding(start = (line.indent * 6).dp))
         is MdLine.Heading -> Text(WidgetFit.text(line.text), style = TextStyle(color = ink, fontSize = (size + 2).sp, fontWeight = FontWeight.Bold), maxLines = 2)
         is MdLine.Link -> Text("🔗 " + line.title.ifEmpty { hostOf(line.url) }.take(WidgetFit.MAX_TEXT), style = TextStyle(color = ink, fontSize = size.sp, textDecoration = TextDecoration.Underline), maxLines = 1)
         is MdLine.Image -> {

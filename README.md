@@ -40,12 +40,17 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
 - Live Markdown editor, like the desktop sticky: markers such as `**` and `~~`
   are hidden and show (faded) only where the cursor is.
   - Type `[] `, `- `, `# `, `## `, `### ` or `---` at the start of a line.
-  - Type `/` for the menu: Text, Heading 1–3, Bulleted list, Checklist,
+  - Type `/` for the menu: Text, Heading 1–3, Bulleted list, Numbered list, Checklist,
     Divider, Markdown source.
-  - Format bar: bold, italic, strike, highlight, code, bullet, checklist,
+  - Format bar: bold, italic, strike, highlight, code, bullet, numbers, checklist,
     outdent/indent, Markdown source. Ctrl+B/I/T/H/L/M work on a keyboard.
   - Enter continues a list; Enter on an empty item ends it; Backspace at the
-    start removes the box, bullet or heading.
+    start removes the box, bullet, number or heading.
+  - Ticked items show last. The file keeps their place, so an unticked item
+    goes back to where it was.
+  - Drag a row by the grip on its left, sideways to change its level. Items
+    under it come along.
+  - `1. ` starts a numbered list, which numbers itself.
   - A pasted link becomes a preview card and is saved as `[Page title](url)`.
 - Photos and drawings, shown in notes, cards and widgets. Add them from the
   **Take a note…** bar, the format bar or the `/` menu: take a photo, choose

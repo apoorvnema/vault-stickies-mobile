@@ -19,7 +19,7 @@ sealed interface MdLine {
     val index: Int
     data class Task(override val index: Int, val indent: Int, val done: Boolean, val text: String) : MdLine
     data class Bullet(override val index: Int, val indent: Int, val text: String) : MdLine
-    data class Numbered(override val index: Int, val number: String, val text: String) : MdLine
+    data class Numbered(override val index: Int, val indent: Int, val number: Int, val delim: String, val text: String) : MdLine
     data class Heading(override val index: Int, val level: Int, val text: String) : MdLine
     data class Link(override val index: Int, val title: String, val url: String) : MdLine
     /** A photo or drawing, by its file name. */
@@ -31,16 +31,28 @@ sealed interface MdLine {
 
 val TASK_LINE = Regex("""^(\s*)([-*+]) \[( |x|X)\] ?(.*)$""")
 val BULLET_LINE = Regex("""^(\s*)([-*+]) (.*)$""")
-private val NUMBERED = Regex("""^\s*(\d+)[.)] (.*)$""")
 val HEADING_LINE = Regex("""^(#{1,6}) (.*)$""")
 val RULE_LINE = Regex("""^\s*(---|\*\*\*|___)\s*$""")
 val LINK_LINE = Regex("""^\s*(?:\[([^\]]+)]\((https?://[^)\s]+)\)|<?(https?://[^\s>]+)>?)\s*$""")
 
-/** Splits a body into lines the way the desktop's `render` does. */
-fun mdLines(body: String): List<MdLine> = body.split("\n").mapIndexed { i, ln ->
+/** Splits a body into lines the way the desktop's `render` does, with numbered lists counted up. */
+fun mdLines(body: String): List<MdLine> {
+    val lines = parseLines(body)
+    val numbers = listNumbers(lines.size) { lines[it].listInfo() }
+    return lines.mapIndexed { i, l -> numbers[i]?.let { (l as MdLine.Numbered).copy(number = it.num) } ?: l }
+}
+
+private fun MdLine.listInfo(): ListInfo? = when (this) {
+    is MdLine.Task -> ListInfo(indent, done)
+    is MdLine.Bullet -> ListInfo(indent)
+    is MdLine.Numbered -> ListInfo(indent, num = number, delim = delim)
+    else -> null
+}
+
+private fun parseLines(body: String): List<MdLine> = body.split("\n").mapIndexed { i, ln ->
     TASK_LINE.matchEntire(ln)?.let { return@mapIndexed MdLine.Task(i, it.groupValues[1].length, it.groupValues[3] != " ", it.groupValues[4]) }
     BULLET_LINE.matchEntire(ln)?.let { return@mapIndexed MdLine.Bullet(i, it.groupValues[1].length, it.groupValues[3]) }
-    NUMBERED.matchEntire(ln)?.let { return@mapIndexed MdLine.Numbered(i, it.groupValues[1], it.groupValues[2]) }
+    NUMBER_LINE.matchEntire(ln)?.let { val g = it.groupValues; return@mapIndexed MdLine.Numbered(i, g[1].length, g[2].toInt(), g[3], g[4]) }
     LINK_LINE.matchEntire(ln)?.let {
         val url = it.groupValues[2].ifEmpty { it.groupValues[3] }
         return@mapIndexed MdLine.Link(i, it.groupValues[1], url)
@@ -54,53 +66,13 @@ fun mdLines(body: String): List<MdLine> = body.split("\n").mapIndexed { i, ln ->
     }
 }
 
-/** For [doneLast]: a list line's indent, and whether it is ticked (null for a plain bullet). */
-class ListInfo(val indent: Int, val done: Boolean?)
-
-/**
- * The order to show [n] lines in: within each run of checklist items, ticked
- * ones go after those still to do, like the desktop's `doneLast`. An item keeps
- * the lines nested under it. [info] is null for anything but a list line.
- */
-fun doneLast(n: Int, info: (Int) -> ListInfo?): List<Int> {
-    fun sort(from: Int, to: Int): List<Int> {
-        val out = mutableListOf<Int>()
-        var i = from
-        while (i < to) {
-            val first = info(i)
-            if (first?.done == null) { out += i++; continue }
-            val todo = mutableListOf<Int>()
-            val done = mutableListOf<Int>()
-            while (i < to) {
-                val it = info(i)
-                if (it?.done == null || it.indent != first.indent) break
-                val start = i++
-                while (i < to && (info(i)?.indent ?: -1) > first.indent) i++
-                val group = if (it.done) done else todo
-                group += start
-                group += sort(start + 1, i)
-            }
-            out += todo
-            out += done
-        }
-        return out
-    }
-    return sort(0, n)
-}
-
 /**
  * A body's lines as cards and widgets show them: ticked items last. The file
  * keeps its order, and each line its index, so ticking finds the right line.
  */
 fun shownLines(body: String): List<MdLine> {
     val lines = mdLines(body)
-    return doneLast(lines.size) { i ->
-        when (val l = lines[i]) {
-            is MdLine.Task -> ListInfo(l.indent, l.done)
-            is MdLine.Bullet -> ListInfo(l.indent, null)
-            else -> null
-        }
-    }.map { lines[it] }
+    return doneLast(lines.size) { lines[it].listInfo() }.map { lines[it] }
 }
 
 fun hostOf(url: String): String = url.substringAfter("://").substringBefore('/').substringBefore('?').removePrefix("www.")

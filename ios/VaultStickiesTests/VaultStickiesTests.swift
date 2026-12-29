@@ -64,6 +64,69 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertTrue(store.trash.isEmpty)
     }
 
+    private func put(_ name: String, _ text: String) throws {
+        try Data(text.utf8).write(to: dir.appendingPathComponent(name))
+    }
+
+    private func file(_ name: String) throws -> String {
+        try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    /// The note was changed in Obsidian while the editor had it open.
+    func testSavingMergesEditsMadeOutside() throws {
+        try put("Shop.md", "---\ncolor: blue\naliases: [Shop]\n---\n- [ ] milk\n- [ ] eggs\n- [ ] bread\n- [ ] tea\n")
+        let sent = "- [ ] eggs\n- [ ] bread\n- [x] milk"
+        let r = store.saveFrom(NoteStore.Base(body: "- [ ] milk\n- [ ] eggs\n- [ ] bread", color: "yellow"), "Shop.md", body: sent, color: "yellow")
+        XCTAssertEqual(r, NoteStore.Saved(id: "Shop.md", body: "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk", color: "blue"))
+        XCTAssertEqual(store.note("Shop.md")?.body, r?.body)
+        XCTAssertTrue(try file("Shop.md").contains("aliases: [Shop]"))
+
+        // Closing an editor nothing was typed in leaves the outside edit alone.
+        let before = try file("Shop.md")
+        store.saveFrom(NoteStore.Base(body: "- [ ] milk", color: "yellow"), "Shop.md", body: "- [ ] milk", color: "yellow", finalize: true)
+        XCTAssertEqual(try file("Shop.md"), before)
+        XCTAssertEqual(store.notes.count, 1)
+    }
+
+    func testSavingOverAnEditOfTheSameLineKeepsBoth() throws {
+        try put("N.md", "---\ncolor: pink\n---\ncall mum tonight\n")
+        let r = store.saveFrom(NoteStore.Base(body: "call mum", color: "yellow"), "N.md", body: "call mum at 6", color: "yellow")
+        XCTAssertEqual(store.note("N.md")?.body, "call mum at 6")
+        let copy = try XCTUnwrap(r?.copy)
+        XCTAssertTrue(copy.hasPrefix("N (conflict "))
+        XCTAssertEqual(store.note(copy)?.body, "call mum tonight")
+        XCTAssertEqual(store.note(copy)?.color, "pink")
+        XCTAssertEqual(store.notes.count, 2)
+    }
+
+    func testTickingOnTheBoardKeepsEditsMadeOutside() throws {
+        try put("Shop.md", "- [ ] milk\n- [ ] eggs\n")
+        store.reload()
+        // The board still shows two items when the second one is ticked.
+        try put("Shop.md", "- [ ] tea\n- [ ] milk\n- [ ] eggs\n")
+        store.toggleTask("Shop.md", line: 1)
+        XCTAssertEqual(store.note("Shop.md")?.body, "- [ ] tea\n- [ ] milk\n- [x] eggs")
+    }
+
+    func testANoteDeletedElsewhereStaysDeletedUnlessTypedIn() {
+        let base = NoteStore.Base(body: "Hi", color: "yellow")
+        store.saveFrom(base, "Gone.md", body: "Hi", color: "yellow", finalize: true)
+        XCTAssertNil(store.note("Gone.md"))
+        store.saveFrom(base, "Gone.md", body: "Hi there", color: "yellow", finalize: true)
+        XCTAssertEqual(store.note("Gone.md")?.body, "Hi there")
+    }
+
+    func testANoteThatCannotBeReadIsNotOverwritten() throws {
+        let bytes = Data([0x48, 0x69, 0xFF, 0xFE, 0xFF])
+        try bytes.write(to: dir.appendingPathComponent("Odd.md"))
+        let base = NoteStore.Base(body: "Hi", color: "yellow")
+        XCTAssertNil(store.saveFrom(base, "Odd.md", body: "Hi there", color: "yellow"))
+        let r = store.saveFrom(base, "Odd.md", body: "Hi there", color: "yellow", finalize: true)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("Odd.md")), bytes)
+        let copy = try XCTUnwrap(r?.copy)
+        XCTAssertEqual(store.note(copy)?.body, "Hi there")
+    }
+
     func testFolderForTheSyncEngine() throws {
         let f = FileFolder(dir)
         let w = try f.write(name: "From sync.md", data: Data("Hi".utf8))
@@ -200,6 +263,27 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertTrue(store.board.isEmpty)
         store.undoDelete()
         XCTAssertEqual(store.note(a)?.body, "- [ ] old")
+    }
+
+    func testAJournalPageKeepsEditsMadeOutside() throws {
+        let j = try store.createJournal(in: "")
+        let day = Folders.page(j, "2026-12-29")
+        store.savePage(day, body: "- [ ] a\n- [ ] b", color: "blue", pinned: false, reminder: nil)
+        let base = NoteStore.Base(body: "- [ ] a\n- [ ] b", color: "blue")
+        try Data("- [ ] a\n- [ ] b\n- [ ] c\n".utf8).write(to: dir.appendingPathComponent(day))
+        store.savePage(day, from: base, body: "- [x] a\n- [ ] b", color: "blue", pinned: false, reminder: nil)
+        let body = try XCTUnwrap(store.note(day)?.body)
+        XCTAssertTrue(body.contains("- [x] a") && body.contains("- [ ] c"))
+
+        // Ticking on the journal's card ticks its latest page.
+        store.toggleTask(j, line: 0)
+        XCTAssertNotEqual(store.note(day)?.body, body)
+
+        // Leaving a page that was empty here but written elsewhere keeps it.
+        let other = Folders.page(j, "2026-12-30")
+        try Data("from Obsidian\n".utf8).write(to: dir.appendingPathComponent(other))
+        store.savePage(other, from: NoteStore.Base(body: "", color: "blue"), body: "", color: "blue", pinned: false, reminder: nil, finalize: true)
+        XCTAssertEqual(store.note(other)?.body, "from Obsidian")
     }
 
     func testAWholeVaultKeepsItsFoldersToItself() throws {
@@ -491,7 +575,7 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(l[0], .heading(index: 0, level: 1, text: "Title"))
         XCTAssertEqual(l[1], .task(index: 1, indent: 0, done: true, text: "done"))
         XCTAssertEqual(l[2], .bullet(index: 2, indent: 2, text: "item"))
-        XCTAssertEqual(l[3], .numbered(index: 3, number: "1", text: "one"))
+        XCTAssertEqual(l[3], .numbered(index: 3, indent: 0, number: "1.", text: "one"))
         XCTAssertEqual(l[4], .rule(index: 4))
         XCTAssertEqual(l[5], .link(index: 5, title: "", url: "https://example.com"))
         XCTAssertEqual(l[6], .blank(index: 6))
@@ -516,6 +600,54 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(MdEdit.indent("text", by: 2), "text")
         XCTAssertEqual(MdEdit.cycleHeading("Title"), "# Title")
         XCTAssertEqual(MdEdit.cycleHeading("### Title"), "Title")
+    }
+}
+
+/// The same rules as the desktop's `tests/lists.test.js`.
+final class ListTests: XCTestCase {
+    func testNumbersCountUpPerListAndLevel() {
+        func n(_ s: String) -> [Int?] { MdEdit.numbers(s.components(separatedBy: "\n")) }
+        XCTAssertEqual(n("5. a\n9. b"), [5, 6])
+        XCTAssertEqual(n("1. a\n    1. x\n    7. y\n8. b\n    3. z"), [1, 1, 2, 2, 3])
+        XCTAssertEqual(n("1. a\n    - note\n3. b"), [1, nil, 2])
+        XCTAssertEqual(n("1. a\n\n1. b\ntext\n4. c"), [1, nil, 1, nil, 4])
+        XCTAssertEqual(n("1. a\n1) b\n2) c"), [1, 1, 2])
+        XCTAssertEqual(MdLine.parse("5. a\n5. b")[1], .numbered(index: 1, indent: 0, number: "6.", text: "b"))
+    }
+
+    func testEditsRenumberTheList() {
+        let was = "1. a\n2. b\n3. c"
+        XCTAssertEqual(MdEdit.renumber("1. a\n2. new\n2. b\n3. c", was: was), "1. a\n2. new\n3. b\n4. c")
+        XCTAssertEqual(MdEdit.renumber("2. b\n3. c", was: was), "1. b\n2. c")
+        XCTAssertEqual(MdEdit.renumber("4. new", was: ""), "4. new")
+        XCTAssertEqual(MdEdit.indent("2. b", by: 2), "  1. b")
+        XCTAssertEqual(MdEdit.continuation(MdEdit.prefix("1) a")), "2) ")
+    }
+
+    func testLinesMoveWithTheirSubItems() {
+        let l = ["- a", "  - a1", "- b", "text"]
+        XCTAssertEqual(MdEdit.move(l, 0, by: 1)?.lines, ["- b", "- a", "  - a1", "text"])
+        XCTAssertEqual(MdEdit.move(l, 0, by: 1)?.at, 1)
+        XCTAssertEqual(MdEdit.move(l, 2, by: -1)?.lines, ["- b", "- a", "  - a1", "text"])
+        XCTAssertEqual(MdEdit.move(l, 2, by: 1)?.lines, ["- a", "  - a1", "text", "- b"])
+        XCTAssertNil(MdEdit.move(l, 1, by: -1))
+        XCTAssertNil(MdEdit.move(l, 1, by: 1))
+        XCTAssertNil(MdEdit.move(l, 3, by: 1))
+    }
+
+    @MainActor
+    func testTheEditorNumbersAndMovesLines() {
+        let v = MarkdownTextView()
+        v.setMarkdown("1. a\n2. b\n3. c")
+        v.selectedRange = NSRange(location: 4, length: 0)
+        XCTAssertFalse(v.textView(v, shouldChangeTextIn: v.selectedRange, replacementText: "\n"))
+        XCTAssertEqual(v.text, "1. a\n2. \n3. b\n4. c")
+        XCTAssertEqual(v.selectedRange.location, 8)
+        v.setMarkdown("1. a\n2. b\n3. c")
+        v.selectedRange = NSRange(location: 14, length: 0)
+        v.moveLine(-1)
+        XCTAssertEqual(v.text, "1. a\n2. c\n3. b")
+        XCTAssertEqual(v.selectedRange.location, 9)
     }
 }
 
