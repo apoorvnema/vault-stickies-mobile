@@ -121,6 +121,8 @@ tasks.named("preBuild") { dependsOn(uniffiBindings, cargoBuildAndroid) }
 tasks.withType<Test>().configureEach {
     dependsOn(cargoBuildHost)
     systemProperty("jna.library.path", hostLibDir.path)
+    // Say in the CI log why a test failed, not only where.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     // Robolectric downloads its Android jars itself; the same mirror as in settings.gradle.kts.
     systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
     System.getenv("VS_WEBDAV_URL")?.let { environment("VS_WEBDAV_URL", it) }
