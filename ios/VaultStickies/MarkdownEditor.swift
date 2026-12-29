@@ -162,8 +162,8 @@ final class MarkdownTextView: UITextView, UITextViewDelegate {
                 case .strike: storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: vis)
                 case .highlight: storage.addAttributes([.backgroundColor: UIColor(red: 1, green: 0.88, blue: 0.4, alpha: 1), .foregroundColor: UIColor(white: 0.13, alpha: 1)], range: vis)
                 case .code: storage.addAttributes([.font: UIFont.monospacedSystemFont(ofSize: Self.size - 1, weight: .regular), .backgroundColor: ink.withAlphaComponent(0.08)], range: vis)
-                case .wiki: storage.addAttributes([.foregroundColor: UIColor(red: 0.36, green: 0.25, blue: 0.69, alpha: 1), .underlineStyle: NSUnderlineStyle.single.rawValue], range: vis)
-                case .link: storage.addAttributes([.foregroundColor: UIColor(red: 0.1, green: 0.37, blue: 0.71, alpha: 1), .underlineStyle: NSUnderlineStyle.single.rawValue], range: vis)
+                case .wiki: storage.addAttributes([.foregroundColor: UIColor(Theme.wikiLink), .underlineStyle: NSUnderlineStyle.single.rawValue], range: vis)
+                case .link: storage.addAttributes([.foregroundColor: UIColor(Theme.link), .underlineStyle: NSUnderlineStyle.single.rawValue], range: vis)
                 }
             }
             at += len + 1

@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject var sync: SyncService
     @EnvironmentObject var router: AppRouter
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(AppTheme.key) private var theme = AppTheme.system.rawValue
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,13 @@ struct SettingsView: View {
                     Text(store.usesAppStorage
                          ? "Markdown files in Files › On My iPhone › Stickies › Sticky. Pick a folder to keep them in your Obsidian vault instead (picking the vault uses its Sticky folder)."
                          : "Markdown files in the folder you picked, shared with Obsidian and its sync. App storage is the app's own folder.")
+                }
+                Section("Theme") {
+                    Picker("Theme", selection: $theme) {
+                        ForEach(AppTheme.allCases, id: \.rawValue) { Text($0.rawValue.capitalized).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: theme) { _ in AppTheme.apply() }
                 }
                 if !sync.settings.enabled, let o = sync.obsidian {
                     Section {

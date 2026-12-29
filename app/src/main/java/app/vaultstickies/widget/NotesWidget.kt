@@ -5,16 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
-import androidx.glance.ImageProvider
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
@@ -38,16 +37,13 @@ import androidx.glance.layout.padding
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import app.vaultstickies.ConfigureActivity
 import app.vaultstickies.MainActivity
 import app.vaultstickies.data.Vault
-import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-private val WIDGET_BG = Color(0xFFFBFAF6)
-private val MUTED = Color(0x99202124)
 
 /** What a widget shows: notes, one note, or why there are none. */
 sealed interface WidgetData {
@@ -90,13 +86,13 @@ abstract class StickyWidget : GlanceAppWidget() {
     private suspend fun state(context: Context, id: GlanceId): Preferences =
         getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
 
-    private fun content(data: WidgetData, choice: String?) = (data to choice).hashCode()
+    private fun content(context: Context, data: WidgetData, choice: String?) = Triple(data, choice, Widgets.theme(context).name).hashCode()
 
     /** Whether the widget would show something else than it does now. */
     suspend fun changed(context: Context, id: GlanceId): Boolean {
         val shown = Widgets.shown(context, GlanceAppWidgetManager(context).getAppWidgetId(id)) ?: return true
         val choice = choice(state(context, id))
-        return shown != content(loadNow(context, choice), choice)
+        return shown != content(context, loadNow(context, choice), choice)
     }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -114,8 +110,8 @@ abstract class StickyWidget : GlanceAppWidget() {
             val data by produceState(first, choice, rev) {
                 if (choice != firstChoice || rev != firstRev) value = loadNow(context, choice)
             }
-            Content(context, data, choice, configure)
-            val content = content(data, choice)
+            CompositionLocalProvider(LocalWidgetTheme provides Widgets.theme(context)) { Content(context, data, choice, configure) }
+            val content = content(context, data, choice)
             SideEffect { Widgets.setShown(context, appWidgetId, content) }
         }
     }
@@ -146,7 +142,7 @@ class NotesWidget : StickyWidget() {
         val board = actionStartActivity(Widgets.openBoard(context))
         // A tap on empty space (borders, gaps, below the notes) opens the board.
         Column(
-            GlanceModifier.fillMaxSize().appWidgetBackground().background(ImageProvider(app.vaultstickies.R.drawable.widget_bg))
+            GlanceModifier.fillMaxSize().appWidgetBackground().background(widgetFrame(LocalWidgetTheme.current).background)
                 .clickable(board),
         ) {
             WidgetHeader(context, filter.title, onTitle = configure, subtitle = (data as? WidgetData.Notes)?.sync)
@@ -173,10 +169,10 @@ private const val MORE_ID = Long.MAX_VALUE
 
 /** "3 more notes in the app", for what doesn't fit in a widget. */
 @Composable
-private fun MoreLine(count: Int, what: String, modifier: GlanceModifier, color: Color = MUTED) {
+private fun MoreLine(count: Int, what: String, modifier: GlanceModifier, color: ColorProvider = widgetFrame(LocalWidgetTheme.current).faint) {
     Text(
         "$count more $what${if (count == 1) "" else "s"} in the app",
-        style = TextStyle(color = Widgets.color(color), fontSize = 12.sp),
+        style = TextStyle(color = color, fontSize = 12.sp),
         modifier = modifier.fillMaxWidth().padding(6.dp),
     )
 }
@@ -184,22 +180,22 @@ private fun MoreLine(count: Int, what: String, modifier: GlanceModifier, color: 
 @Composable
 fun MessageBox(text: String, modifier: GlanceModifier) {
     Box(modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = TextStyle(color = Widgets.color(MUTED), fontSize = 13.sp))
+        Text(text, style = TextStyle(color = widgetFrame(LocalWidgetTheme.current).faint, fontSize = 13.sp))
     }
 }
 
 /** A colored note in a widget; tapping it opens the note in the app. */
 @Composable
 fun NoteTile(context: Context, n: WidgetFit.Tile) {
-    val p = paperOf(n.color)
+    val p = widgetPaper(n.color, LocalWidgetTheme.current)
     Column(
-        GlanceModifier.fillMaxWidth().background(ImageProvider(Widgets.paperRes(n.color))).padding(horizontal = 10.dp, vertical = 8.dp)
+        GlanceModifier.fillMaxWidth().background(p.background).padding(horizontal = 10.dp, vertical = 8.dp)
             .clickable(actionStartActivity(Widgets.openNote(context, n.id))),
     ) {
-        if (n.pinned) Text("📌 Pinned", style = TextStyle(color = Widgets.color(p.faint), fontSize = 10.sp))
-        if (n.lines.isEmpty()) Text("Empty note", style = TextStyle(color = Widgets.color(p.faint), fontSize = 13.sp))
+        if (n.pinned) Text("📌 Pinned", style = TextStyle(color = p.faint, fontSize = 10.sp))
+        if (n.lines.isEmpty()) Text("Empty note", style = TextStyle(color = p.faint, fontSize = 13.sp))
         n.lines.forEach { WidgetLine(n.id, it, p) }
-        if (n.more) Text("…", style = TextStyle(color = Widgets.color(p.faint), fontSize = 13.sp))
+        if (n.more) Text("…", style = TextStyle(color = p.faint, fontSize = 13.sp))
     }
 }
 
@@ -220,14 +216,14 @@ class SingleNoteWidget : StickyWidget() {
     @Composable
     override fun Content(context: Context, data: WidgetData, choice: String?, configure: Intent) {
         when (data) {
-            is WidgetData.Message -> Box(GlanceModifier.fillMaxSize().appWidgetBackground().background(ImageProvider(app.vaultstickies.R.drawable.widget_bg))) {
+            is WidgetData.Message -> Box(GlanceModifier.fillMaxSize().appWidgetBackground().background(widgetFrame(LocalWidgetTheme.current).background)) {
                 MessageBox(data.text, GlanceModifier.clickable(actionStartActivity(configure)))
             }
             is WidgetData.One -> {
-                val p = paperOf(data.color)
+                val p = widgetPaper(data.color, LocalWidgetTheme.current)
                 val open = actionStartActivity(Widgets.openNote(context, data.id))
                 LazyColumn(
-                    GlanceModifier.fillMaxSize().appWidgetBackground().background(ImageProvider(Widgets.paperRes(data.color))).padding(12.dp),
+                    GlanceModifier.fillMaxSize().appWidgetBackground().background(p.background).padding(12.dp),
                 ) {
                     items(data.lines.lines, itemId = { it.index.toLong() }) { l ->
                         Box(GlanceModifier.fillMaxWidth().clickable(open)) { WidgetLine(data.id, l, p, size = 14f) }

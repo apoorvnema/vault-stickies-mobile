@@ -3,13 +3,16 @@ package app.vaultstickies.widget
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.ImageProvider
@@ -23,6 +26,7 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -39,10 +43,12 @@ import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import app.vaultstickies.MainActivity
+import app.vaultstickies.R
 import app.vaultstickies.data.Vault
+import app.vaultstickies.ui.AppTheme
 import app.vaultstickies.ui.MdLine
-import app.vaultstickies.ui.Paper
 import app.vaultstickies.ui.hostOf
+import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,15 +78,15 @@ object Widgets {
         }
     }
 
-    /** Rounded backgrounds that also work before Android 12. */
-    fun paperRes(color: String) = when (color) {
-        "green" -> app.vaultstickies.R.drawable.paper_green
-        "pink" -> app.vaultstickies.R.drawable.paper_pink
-        "purple" -> app.vaultstickies.R.drawable.paper_purple
-        "blue" -> app.vaultstickies.R.drawable.paper_blue
-        "gray" -> app.vaultstickies.R.drawable.paper_gray
-        "charcoal" -> app.vaultstickies.R.drawable.paper_charcoal
-        else -> app.vaultstickies.R.drawable.paper_yellow
+    /**
+     * The theme to draw widgets in. From Android 12 the launcher switches a
+     * widget between light and dark by itself (SYSTEM); before that, it is
+     * drawn in the phone's current theme.
+     */
+    fun theme(c: Context): AppTheme = when {
+        AppTheme.current != AppTheme.SYSTEM || Build.VERSION.SDK_INT >= 31 -> AppTheme.current
+        AppTheme.systemIsDark(c) -> AppTheme.DARK
+        else -> AppTheme.LIGHT
     }
 
     const val TAG = "VaultStickiesWidget"
@@ -164,8 +170,49 @@ object Widgets {
             .putExtra(MainActivity.EXTRA_CHECKLIST, checklist)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    fun color(c: Color) = ColorProvider(c)
 }
+
+/** The [Widgets.theme] of the widget being drawn. */
+val LocalWidgetTheme = staticCompositionLocalOf { AppTheme.LIGHT }
+
+/** The color for the widget's theme, or both when the launcher picks. */
+fun AppTheme.color(light: Color, dark: Color): ColorProvider = when (this) {
+    AppTheme.LIGHT -> ColorProvider(light)
+    AppTheme.DARK -> ColorProvider(dark)
+    AppTheme.SYSTEM -> ColorProvider(day = light, night = dark)
+}
+
+private fun AppTheme.drawable(light: Int, dark: Int, both: Int) = ImageProvider(when (this) {
+    AppTheme.LIGHT -> light
+    AppTheme.DARK -> dark
+    AppTheme.SYSTEM -> both
+})
+
+/** Text colors and the rounded background (which also works before Android 12) of a note, or of the widget itself. */
+class WidgetPaper(val ink: ColorProvider, val faint: ColorProvider, val background: ImageProvider)
+
+fun widgetPaper(color: String, t: AppTheme): WidgetPaper {
+    val light = paperOf(color, dark = false)
+    val dark = paperOf(color, dark = true)
+    return WidgetPaper(
+        t.color(light.ink, dark.ink), t.color(light.faint, dark.faint),
+        when (color) {
+            "green" -> t.drawable(R.drawable.paper_green_light, R.drawable.paper_green_dark, R.drawable.paper_green)
+            "pink" -> t.drawable(R.drawable.paper_pink_light, R.drawable.paper_pink_dark, R.drawable.paper_pink)
+            "purple" -> t.drawable(R.drawable.paper_purple_light, R.drawable.paper_purple_dark, R.drawable.paper_purple)
+            "blue" -> t.drawable(R.drawable.paper_blue_light, R.drawable.paper_blue_dark, R.drawable.paper_blue)
+            "gray" -> t.drawable(R.drawable.paper_gray_light, R.drawable.paper_gray_dark, R.drawable.paper_gray)
+            "charcoal" -> t.drawable(R.drawable.paper_charcoal_light, R.drawable.paper_charcoal_dark, R.drawable.paper_charcoal)
+            else -> t.drawable(R.drawable.paper_yellow_light, R.drawable.paper_yellow_dark, R.drawable.paper_yellow)
+        },
+    )
+}
+
+/** The widget around the notes: the app's background. */
+fun widgetFrame(t: AppTheme) = WidgetPaper(
+    t.color(Color(0xFF202124), Color(0xFFEDECE8)), t.color(Color(0x99202124), Color(0x99EDECE8)),
+    t.drawable(R.drawable.widget_bg_light, R.drawable.widget_bg_dark, R.drawable.widget_bg),
+)
 
 val KEY_NOTE = ActionParameters.Key<String>("note")
 val KEY_LINE = ActionParameters.Key<Int>("line")
@@ -193,9 +240,9 @@ class RefreshAction : ActionCallback {
  * its text is separate, so a tap there opens the note like the rest of the card.
  */
 @Composable
-fun WidgetLine(noteId: String, line: MdLine, p: Paper, size: Float = 13f) {
-    val ink = Widgets.color(p.ink)
-    val faint = Widgets.color(p.faint)
+fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) {
+    val ink = p.ink
+    val faint = p.faint
     val style = TextStyle(color = ink, fontSize = size.sp)
     when (line) {
         is MdLine.Task -> if (line.text.length > WidgetFit.MAX_TASK) {
@@ -235,7 +282,8 @@ fun WidgetLine(noteId: String, line: MdLine, p: Paper, size: Float = 13f) {
 /** The widget header: title, refresh, and "+" for a new note. */
 @Composable
 fun WidgetHeader(context: Context, title: String, onTitle: Intent? = null, subtitle: String? = null) {
-    val ink = Widgets.color(Color(0xFF202124))
+    val frame = widgetFrame(LocalWidgetTheme.current)
+    val ink = frame.ink
     Row(GlanceModifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         // Only the title itself picks which notes to show; the rest of the
         // header, like the widget's other empty space, opens the board.
@@ -246,20 +294,20 @@ fun WidgetHeader(context: Context, title: String, onTitle: Intent? = null, subti
                 maxLines = 1,
                 modifier = if (onTitle != null) GlanceModifier.clickable(actionStartActivity(onTitle)) else GlanceModifier,
             )
-            if (subtitle != null) Text(subtitle, style = TextStyle(color = Widgets.color(Color(0xFF5F6368)), fontSize = 11.sp), maxLines = 1)
+            if (subtitle != null) Text(subtitle, style = TextStyle(color = frame.faint, fontSize = 11.sp), maxLines = 1)
         }
-        IconBox(app.vaultstickies.R.drawable.ic_refresh, "Refresh", GlanceModifier.clickable(actionRunCallback<RefreshAction>()))
+        IconBox(R.drawable.ic_refresh, "Refresh", GlanceModifier.clickable(actionRunCallback<RefreshAction>()))
         Spacer(GlanceModifier.width(4.dp))
-        IconBox(app.vaultstickies.R.drawable.ic_checklist, "New checklist", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context, checklist = true))))
+        IconBox(R.drawable.ic_checklist, "New checklist", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context, checklist = true))))
         Spacer(GlanceModifier.width(4.dp))
-        IconBox(app.vaultstickies.R.drawable.ic_add, "New note", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context))))
+        IconBox(R.drawable.ic_add, "New note", GlanceModifier.clickable(actionStartActivity(Widgets.newNote(context))))
     }
 }
 
 @Composable
 private fun IconBox(res: Int, desc: String, modifier: GlanceModifier) {
     Box(modifier.size(36.dp), contentAlignment = Alignment.Center) {
-        androidx.glance.Image(ImageProvider(res), desc, modifier = GlanceModifier.size(22.dp))
+        androidx.glance.Image(ImageProvider(res), desc, modifier = GlanceModifier.size(22.dp), colorFilter = ColorFilter.tint(widgetFrame(LocalWidgetTheme.current).ink))
     }
 }
 
