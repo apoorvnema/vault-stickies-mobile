@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 struct Note: Identifiable, Equatable {
-    /// The file name, e.g. `Groceries.md` (the same id the other apps use).
+    /// The path in the notes folder, e.g. `Groceries.md` or `Project A/Plan.md` (the same id the other apps use).
     let id: String
     let title: String
     let body: String
@@ -12,6 +12,19 @@ struct Note: Identifiable, Equatable {
     let pinned: Bool
     /// The whole note's reminder; those of its items are in the text.
     var reminder: Date?
+    /// For a journal, which the board shows as one card: its days, newest first.
+    /// The journal's own text, color, pin and reminder are those of the latest.
+    var pages: [Note]?
+
+    /// The project the note is in; empty when in none. For a journal's page, the journal's project.
+    var folder: String { Folders.folderOf(Folders.pageOf(id)?.journal ?? id) }
+
+    /// "Journal · Today" for a journal or one of its pages; nil for other notes.
+    var journalLabel: String? {
+        let day = Folders.pageOf(id)?.day ?? pages?.first.flatMap { Folders.pageOf($0.id)?.day }
+        if day == nil && pages == nil { return nil }
+        return Folders.journal + (day.map { " · " + Day.label($0) } ?? "")
+    }
 }
 
 /// One lock for the notes folder: the app's edits and a sync never write at the same time.
@@ -29,7 +42,12 @@ enum StorageMode: String {
 /// Deleted notes go to `<folder>/.trash`, as in the other apps.
 @MainActor
 final class NoteStore: ObservableObject {
+    /// Every note, with each page of a journal as one of its own.
     @Published private(set) var notes: [Note] = []
+    /// What the board shows: the notes, with each journal as one.
+    @Published private(set) var board: [Note] = []
+    /// The projects (without their journals); nil when the notes folder is a whole vault, which has none.
+    @Published private(set) var projects: [String]?
     @Published private(set) var trash: [Note] = []
     /// Nil until a storage location is chosen (the setup screen shows then).
     @Published private(set) var mode: StorageMode?
@@ -41,8 +59,20 @@ final class NoteStore: ObservableObject {
     @Published var folderProblem: String?
 
     struct Trashed: Equatable {
-        let trashName: String
+        /// What Undo says was moved: a note's title, a project or a journal.
         let title: String
+        /// The names in the trash, with the ids they had.
+        let notes: [Item]
+        /// A deleted project, to make again when it had no notes.
+        var project: String?
+
+        struct Item: Equatable { let trashName: String, id: String }
+    }
+
+    /// A problem to show as it is.
+    struct Refusal: LocalizedError {
+        let errorDescription: String?
+        init(_ why: String) { errorDescription = why }
     }
 
     private(set) var dir: URL
@@ -106,7 +136,7 @@ final class NoteStore: ObservableObject {
             }
         case nil:
             // Before 0.6 the app always used its own folder: keep using it when it has notes.
-            if !noteFiles(in: Self.appDir).isEmpty { useAppStorage() } else { mode = nil }
+            if !noteIds(in: Self.appDir).isEmpty { useAppStorage() } else { mode = nil }
         }
     }
 
@@ -224,10 +254,10 @@ final class NoteStore: ObservableObject {
     /// Moves a card on the board: before `target` (nil: the end of its section),
     /// pinning or unpinning it to match the section it lands in, like dragging on the desktop board.
     func move(_ id: String, before target: String?, pinned: Bool) {
-        guard let moving = notes.first(where: { $0.id == id }), id != target else { return }
+        guard let moving = board.first(where: { $0.id == id }), id != target else { return }
         if moving.pinned != pinned { setPinned(id, pinned) }
-        var ids = notes.map(\.id).filter { $0 != id }
-        let pinnedIds = Set(notes.filter { $0.pinned && $0.id != id }.map(\.id))
+        var ids = board.map(\.id).filter { $0 != id }
+        let pinnedIds = Set(board.filter { $0.pinned && $0.id != id }.map(\.id))
         if let target, let i = ids.firstIndex(of: target) {
             ids.insert(id, at: i)
         } else {
@@ -244,21 +274,14 @@ final class NoteStore: ObservableObject {
 
     // MARK: reading
 
-    private func noteFiles(in d: URL) -> [URL] {
-        let urls = (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? []
-        // A note in iCloud Drive that isn't on this phone yet shows as `.Name.md.icloud`: fetch it.
-        for u in urls where u.lastPathComponent.hasPrefix(".") && u.lastPathComponent.hasSuffix(".md.icloud") {
-            let real = u.deletingLastPathComponent().appendingPathComponent(String(u.lastPathComponent.dropFirst().dropLast(".icloud".count)))
-            try? fm.startDownloadingUbiquitousItem(at: real)
-        }
-        return urls.filter { $0.pathExtension == "md" && !$0.lastPathComponent.hasPrefix(".") }
-    }
+    private func noteIds(in d: URL) -> [String] { (try? Folders.notes(in: d)) ?? [] }
 
-    private func load(_ url: URL) -> Note? {
+    private func load(_ id: String, in d: URL) -> Note? {
+        let url = d.appendingPathComponent(id)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let p = NoteFormat.parse(text)
         let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
-        return Note(id: url.lastPathComponent, title: NoteFormat.titleOf(p.body, fallback: url.lastPathComponent), body: p.body,
+        return Note(id: id, title: NoteFormat.titleOf(p.body, fallback: Folders.fileOf(id)), body: p.body,
                     color: NoteFormat.colorOf(p.fm), updated: NoteFormat.fmGet(p.fm, "updated") ?? "", modified: mod,
                     pinned: NoteFormat.isPinned(p.fm), reminder: Remind.parse(NoteFormat.fmGet(p.fm, Remind.key)))
     }
@@ -266,10 +289,14 @@ final class NoteStore: ObservableObject {
     /// Notes in board order: pinned first; notes placed by hand keep their
     /// place; the rest (new or just edited) come first, newest first.
     func reload() {
-        guard mode != nil else { notes = []; trash = []; return }
+        guard mode != nil else { notes = []; board = []; projects = nil; trash = []; return }
+        let folders = Folders.all(in: dir)
+        projects = Folders.isVaultRoot(dir) ? nil : folders.filter { !Folders.isJournalFolder($0) }
         let pos = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let all = noteFiles(in: dir).compactMap(load)
-        notes = all.sorted { a, b in
+        let all = noteIds(in: dir).compactMap { load($0, in: dir) }
+        let pages = Dictionary(grouping: all.filter { Folders.pageOf($0.id) != nil }, by: { Folders.pageOf($0.id)?.journal ?? "" })
+        let journals = folders.filter(Folders.isJournalFolder).map { Self.journal($0 + "/", pages[$0 + "/"] ?? []) }
+        let ordered: (Note, Note) -> Bool = { a, b in
             if a.pinned != b.pinned { return a.pinned }
             switch (pos[a.id], pos[b.id]) {
             case let (x?, y?): return x < y
@@ -278,17 +305,42 @@ final class NoteStore: ObservableObject {
             default: return a.modified > b.modified
             }
         }
-        trash = noteFiles(in: trashDir).compactMap(load).sorted { $0.modified > $1.modified }
+        notes = all.sorted(by: ordered)
+        board = (all.filter { Folders.pageOf($0.id) == nil } + journals).sorted(by: ordered)
+        trash = noteIds(in: trashDir).compactMap { load($0, in: trashDir) }.sorted { $0.modified > $1.modified }
         onNotes?()
     }
 
-    func note(_ id: String) -> Note? { load(dir.appendingPathComponent(id)) }
+    private static func journal(_ id: String, _ pages: [Note]) -> Note {
+        let days = pages.sorted { $0.id > $1.id }
+        // One without pages was just made: first on the board.
+        guard let l = days.first else {
+            return Note(id: id, title: Folders.journal, body: "", color: "yellow", updated: "", modified: .distantFuture, pinned: false, pages: [])
+        }
+        return Note(id: id, title: Folders.journal, body: l.body, color: l.color, updated: l.updated,
+                    modified: days.map(\.modified).max() ?? l.modified, pinned: l.pinned, reminder: l.reminder, pages: days)
+    }
 
-    private func names(_ d: URL) -> Set<String> {
-        Set(((try? fm.contentsOfDirectory(atPath: d.path)) ?? []))
+    /// The days a journal has pages for.
+    func journalDays(_ journal: String) -> Set<String> {
+        let names = (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent(journal).path)) ?? []
+        return Set(names.compactMap(Folders.dateOf))
+    }
+
+    /// The note `id` stands for: for a journal, its latest page.
+    private func fileId(_ id: String) -> String? {
+        Folders.isJournal(id) ? journalDays(id).max().map { Folders.page(id, $0) } : id
+    }
+
+    /// A note; for a journal, its latest page under the journal's id.
+    func note(_ id: String) -> Note? {
+        guard Folders.isJournal(id) else { return load(id, in: dir) }
+        guard fm.fileExists(atPath: dir.appendingPathComponent(id).path) else { return nil }
+        return Self.journal(id, journalDays(id).compactMap { load(Folders.page(id, $0), in: dir) })
     }
 
     private func write(_ url: URL, _ text: String) throws {
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url, options: .atomic)
     }
 
@@ -305,12 +357,12 @@ final class NoteStore: ObservableObject {
 
     // MARK: editing
 
-    /// Creates a note named after its first line. Returns its id.
+    /// Creates a note named after its first line, in `folder` (empty: the top). Returns its id.
     @discardableResult
-    func create(color: String, body: String) -> String {
+    func create(color: String, body: String, folder: String = "") -> String {
         let id: String = locked {
             let title = NoteFormat.safeName(NoteFormat.titleOf(body, fallback: ""))
-            let id = NoteFormat.uniqueName(names(dir), title.isEmpty ? NoteFormat.fallbackBaseName() : title)
+            let id = Folders.freePath(in: dir, folder: folder, base: title.isEmpty ? NoteFormat.fallbackBaseName() : title)
             try? write(dir.appendingPathComponent(id), NoteFormat.compose(NoteFormat.newNote(color: color, body: body)))
             return id
         }
@@ -415,10 +467,10 @@ final class NoteStore: ObservableObject {
                 guard (try? write(url, NoteFormat.compose(p))) != nil else { return nil }
                 touched = true
             }
-            if finalize && id.hasPrefix(NoteFormat.placeholder) {
+            if finalize && Folders.fileOf(id).hasPrefix(NoteFormat.placeholder) {
                 let title = NoteFormat.safeName(NoteFormat.titleOf(p.body, fallback: ""))
                 if !title.isEmpty {
-                    let n = NoteFormat.uniqueName(names(dir), title)
+                    let n = Folders.freePath(in: dir, folder: Folders.folderOf(id), base: title)
                     if (try? fm.moveItem(at: url, to: dir.appendingPathComponent(n))) != nil {
                         renamed(id, n)
                         touched = true
@@ -432,7 +484,27 @@ final class NoteStore: ObservableObject {
         return saved
     }
 
+    /// Saves a journal's page, which has a file only while it has text. A new
+    /// page takes the journal's pin, and a reminder picked before it was written.
+    /// Merges like `saveFrom`; for a page that wasn't there yet, `base` is empty.
+    @discardableResult
+    func savePage(_ id: String, from base: Base? = nil, body: String, color: String, pinned: Bool, reminder: Date?, finalize: Bool = false) -> Saved? {
+        let fresh = !fm.fileExists(atPath: dir.appendingPathComponent(id).path)
+        if NoteFormat.isEffectivelyEmpty(body) {
+            guard !fresh else { return Saved(id: id, body: body, color: color) }
+            let r = saveFrom(base, id, body: body, color: color)
+            // Unless it was filled elsewhere meanwhile.
+            if finalize, let r, NoteFormat.isEffectivelyEmpty(r.body) { delete(id, discardIfEmpty: true) }
+            return r
+        }
+        let r = saveFrom(base, id, body: body, color: color)
+        if fresh && pinned { setPinned(id, true) }
+        if fresh, let reminder { setReminder(id, reminder) }
+        return r
+    }
+
     func setPinned(_ id: String, _ pinned: Bool) {
+        guard let id = fileId(id) else { return }
         locked {
             let url = dir.appendingPathComponent(id)
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
@@ -445,6 +517,7 @@ final class NoteStore: ObservableObject {
 
     /// Sets the whole note's reminder, or removes it.
     func setReminder(_ id: String, _ at: Date?) {
+        guard let id = fileId(id) else { return }
         locked {
             let url = dir.appendingPathComponent(id)
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
@@ -469,15 +542,17 @@ final class NoteStore: ObservableObject {
     }
 
     func setColor(_ id: String, _ color: String) {
-        guard let n = note(id) else { return }
+        guard let id = fileId(id), let n = note(id) else { return }
         saveFrom(Base(body: n.body, color: n.color), id, body: n.body, color: color)
     }
 
     /// Ticks or unticks the task on line `line` of the note as the board shows
     /// it. The file may have changed since: the tick is merged into it.
     func toggleTask(_ id: String, line: Int) {
-        guard let n = notes.first(where: { $0.id == id }) ?? note(id) else { return }
-        saveFrom(Base(body: n.body, color: n.color), id, body: NoteFormat.toggleTask(n.body, line: line), color: nil)
+        // A journal shows its latest page.
+        guard let n = notes.first(where: { $0.id == id }) ?? board.first(where: { $0.id == id }) ?? note(id),
+              let file = n.pages?.first?.id ?? fileId(id) else { return }
+        saveFrom(Base(body: n.body, color: n.color), file, body: NoteFormat.toggleTask(n.body, line: line), color: nil)
     }
 
     /// Moves a note to `.trash` and returns its name there; an empty note is
@@ -488,47 +563,160 @@ final class NoteStore: ObservableObject {
             let url = dir.appendingPathComponent(id)
             guard fm.fileExists(atPath: url.path) else { return nil }
             forget(id)
-            if discardIfEmpty, let n = load(url), NoteFormat.isEffectivelyEmpty(n.body) {
+            if discardIfEmpty, let n = load(id, in: dir), NoteFormat.isEffectivelyEmpty(n.body) {
                 try? fm.removeItem(at: url)
                 return nil
             }
-            try? fm.createDirectory(at: trashDir, withIntermediateDirectories: true)
-            let to = NoteFormat.uniqueName(names(trashDir), NoteFormat.stem(id))
-            try? fm.moveItem(at: url, to: trashDir.appendingPathComponent(to))
-            return to
+            return try? Folders.trash(id, in: dir)
         }
         changed()
-        if let out { lastTrashed = Trashed(trashName: out, title: load(trashDir.appendingPathComponent(out))?.title ?? NoteFormat.stem(id)) }
+        if let out { lastTrashed = Trashed(title: "\"\(load(out, in: trashDir)?.title ?? NoteFormat.stem(Folders.fileOf(id)))\"", notes: [.init(trashName: out, id: id)]) }
         return out
     }
 
-    /// Undo for the last delete: puts the note back on the board.
+    /// Undo for the last delete: puts everything back where it was.
     func undoDelete() {
         guard let t = lastTrashed else { return }
         lastTrashed = nil
-        restore(t.trashName)
+        if let p = t.project, t.notes.isEmpty {
+            try? fm.createDirectory(at: dir.appendingPathComponent(p), withIntermediateDirectories: true)
+            reload()
+        }
+        for n in t.notes { restore(n.trashName, to: n.id) }
+    }
+
+    // MARK: projects
+
+    /// `name` as a new folder in `parent`, checked against what is there.
+    private func newFolder(_ parent: String, _ name: String, now: String? = nil) throws -> String {
+        guard !Folders.isVaultRoot(dir) else {
+            throw Refusal("Projects need a notes folder inside the vault, such as “Sticky”, not the whole vault.")
+        }
+        let n = NoteFormat.safeName(name)
+        guard !n.isEmpty else { throw Refusal("Type a name for the project.") }
+        if n.caseInsensitiveCompare(Folders.journal) == .orderedSame || (parent.isEmpty && n.caseInsensitiveCompare(Folders.attachments) == .orderedSame) {
+            throw Refusal("“\(n)” is a name the app uses itself. Choose another one.")
+        }
+        let path = Folders.join(parent, n)
+        if Folders.all(in: dir).contains(where: { $0 != now && $0.caseInsensitiveCompare(path) == .orderedSame }) {
+            throw Refusal("There is already a project “\(path)”.")
+        }
+        return path
+    }
+
+    /// Makes a project; returns its path.
+    @discardableResult
+    func createProject(_ name: String) throws -> String {
+        let path: String = try locked {
+            let path = try newFolder("", name)
+            try fm.createDirectory(at: dir.appendingPathComponent(path), withIntermediateDirectories: true)
+            return path
+        }
+        reload()
+        return path
+    }
+
+    /// Renames a project; returns its new path.
+    @discardableResult
+    func renameProject(_ path: String, _ name: String) throws -> String {
+        let to: String = try locked {
+            let to = try newFolder(Folders.folderOf(path), name, now: path)
+            guard to != path else { return path }
+            // By way of another name: a change of only capitals would find itself in the way.
+            let between = dir.appendingPathComponent(".renaming-" + UUID().uuidString)
+            try fm.moveItem(at: dir.appendingPathComponent(path), to: between)
+            do { try fm.moveItem(at: between, to: dir.appendingPathComponent(to)) } catch {
+                try? fm.moveItem(at: between, to: dir.appendingPathComponent(path))
+                throw error
+            }
+            order = order.map { Folders.moved($0, from: path, to: to) }
+            return to
+        }
+        changed()
+        return to
+    }
+
+    /// Makes a project's journal, or finds the one it has. Returns its id.
+    @discardableResult
+    func createJournal(in project: String) throws -> String {
+        guard !Folders.isVaultRoot(dir) else {
+            throw Refusal("A journal needs a notes folder inside the vault, such as “Sticky”, not the whole vault.")
+        }
+        if let j = Folders.all(in: dir).first(where: { Folders.isJournalFolder($0) && Folders.folderOf($0) == project }) { return j + "/" }
+        let path = Folders.join(project, Folders.journal)
+        try locked { try fm.createDirectory(at: dir.appendingPathComponent(path), withIntermediateDirectories: true) }
+        reload()
+        return path + "/"
+    }
+
+    /// Moves a note into `project` (empty: out of all). Returns its new id.
+    @discardableResult
+    func move(_ id: String, toProject project: String) throws -> String {
+        guard Folders.folderOf(id) != project else { return id }
+        let to: String = try locked {
+            let to = Folders.freePath(in: dir, folder: project, base: NoteFormat.stem(Folders.fileOf(id)))
+            try Folders.move(dir.appendingPathComponent(id), dir.appendingPathComponent(to))
+            renamed(id, to)
+            return to
+        }
+        changed()
+        return to
+    }
+
+    /// Moves a project's (path) or journal's (id) notes to the trash, and
+    /// removes its folder when nothing else is in it.
+    func deleteFolder(_ id: String) {
+        let isJournal = Folders.isJournal(id)
+        let path = isJournal ? String(id.dropLast()) : id
+        let gone: [Trashed.Item] = locked {
+            // Notes that aren't pages of a day stay when only the journal goes.
+            let gone = noteIds(in: dir).filter { isJournal ? Folders.pageOf($0)?.journal == id : Folders.isIn($0, path) }.compactMap { n -> Trashed.Item? in
+                guard let t = try? Folders.trash(n, in: dir) else { return nil }
+                forget(n)
+                return Trashed.Item(trashName: t, id: n)
+            }
+            forget(path + "/")
+            removeEmptyTree(dir.appendingPathComponent(path))
+            return gone
+        }
+        changed()
+        lastTrashed = Trashed(title: isJournal ? "Journal" : "Project \"\(Folders.label(path))\"", notes: gone, project: path)
+    }
+
+    private func removeEmptyTree(_ url: URL) {
+        for u in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        where (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { removeEmptyTree(u) }
+        if let kids = try? fm.contentsOfDirectory(atPath: url.path), kids.isEmpty { try? fm.removeItem(at: url) }
     }
 
     // MARK: trash
 
     @discardableResult
-    func restore(_ id: String) -> String {
+    func restore(_ id: String, to: String? = nil) -> String {
         let nid: String = locked {
-            let n = NoteFormat.uniqueName(names(dir), NoteFormat.stem(id))
-            try? fm.moveItem(at: trashDir.appendingPathComponent(id), to: dir.appendingPathComponent(n))
+            // Back into the folder it was in, or where Undo knows it was.
+            let was = to ?? id
+            let n = Folders.freePath(in: dir, folder: Folders.folderOf(was), base: NoteFormat.stem(Folders.fileOf(was)))
+            try? Folders.move(trashDir.appendingPathComponent(id), dir.appendingPathComponent(n))
+            Folders.removeEmpty(in: trashDir, around: id)
             return n
         }
         changed()
         return nid
     }
 
+    private func removeTrashed(_ id: String) {
+        try? fm.removeItem(at: trashDir.appendingPathComponent(id))
+        Folders.removeEmpty(in: trashDir, around: id)
+    }
+
     func deleteForever(_ id: String) {
-        locked { try? fm.removeItem(at: trashDir.appendingPathComponent(id)) }
+        locked { removeTrashed(id) }
         reload()
     }
 
     func emptyTrash() {
-        locked { for u in noteFiles(in: trashDir) { try? fm.removeItem(at: u) } }
+        locked { noteIds(in: trashDir).forEach(removeTrashed) }
         reload()
     }
 
@@ -536,9 +724,10 @@ final class NoteStore: ObservableObject {
     func purgeOldTrash() {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         locked {
-            for u in noteFiles(in: trashDir) {
+            for id in noteIds(in: trashDir) {
+                let u = trashDir.appendingPathComponent(id)
                 let mod = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-                if mod < cutoff { try? fm.removeItem(at: u) }
+                if mod < cutoff { removeTrashed(id) }
             }
         }
         reload()

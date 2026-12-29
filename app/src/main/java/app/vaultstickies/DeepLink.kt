@@ -1,5 +1,6 @@
 package app.vaultstickies
 
+import app.vaultstickies.data.Folders
 import java.net.URLDecoder
 
 /**
@@ -7,7 +8,8 @@ import java.net.URLDecoder
  * - `vaultstickies://board`: the note list
  * - `vaultstickies://show`: the floating stickies that were open
  * - `vaultstickies://new`: a new sticky
- * - `vaultstickies://open?note=My%20Note.md`: that note as a sticky
+ * - `vaultstickies://open?note=My%20Note.md`: that note as a sticky, with its
+ *   project in front when it is in one (`Project%20A%2FMy%20Note.md`)
  * - `vaultstickies://pair?...`: pair with a computer (the desktop app's QR code)
  * Like the desktop app, notes open as floating stickies when Android allows it,
  * and in the app's editor otherwise.
@@ -40,8 +42,10 @@ sealed interface DeepLink {
                 "pair" -> Pair(s)
                 "new" -> New
                 "open" -> {
-                    val n = params["note"]?.trim().orEmpty().substringAfterLast('/')
-                    if (n.isEmpty()) Board else Open(if (n.endsWith(".md", ignoreCase = true)) n else "$n.md")
+                    val n = params["note"]?.trim().orEmpty().trimStart('/')
+                    val id = if (n.endsWith(".md", ignoreCase = true)) n else "$n.md"
+                    // Only notes: nothing hidden, and nothing outside the notes folder.
+                    if (n.isNotEmpty() && Folders.isNotePath(id.dropLast(3) + ".md")) Open(id) else Board
                 }
                 else -> null
             }

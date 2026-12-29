@@ -88,7 +88,7 @@ struct RootView: View {
             case let .pair(p):
                 Button("Pair") { sync.pair(p) }
                 Button("Cancel", role: .cancel) {}
-            case .error, .keptBoth:
+            case .error, .problem, .keptBoth:
                 Button("OK", role: .cancel) {}
             }
         } message: { a in
@@ -108,6 +108,8 @@ final class AppRouter: ObservableObject {
     enum LinkAlert {
         case pair(PairInfo)
         case error(String)
+        /// Something that didn't work in the app itself.
+        case problem(String)
         /// Both this editor and another app changed the same lines of a note.
         case keptBoth
 
@@ -115,6 +117,7 @@ final class AppRouter: ObservableObject {
             switch self {
             case let .pair(p): return "Sync with \(p.name)?"
             case .error: return "Couldn't use the link"
+            case .problem: return "That didn't work"
             case .keptBoth: return "Kept both versions"
             }
         }
@@ -122,7 +125,7 @@ final class AppRouter: ObservableObject {
         /// Android's pair dialog text: what pairing does, and what it replaces.
         func message(settings s: SyncSettings) -> String {
             switch self {
-            case let .error(m): return m
+            case let .error(m), let .problem(m): return m
             case .keptBoth: return "This note was also changed elsewhere. That version was saved as a separate note."
             case let .pair(p):
                 var parts = ["Notes sync directly with this computer whenever both are on the same network, with no server in between. Changes made on either side show up on the other within seconds."]
@@ -140,6 +143,8 @@ final class AppRouter: ObservableObject {
 
     /// The note open in the editor.
     @Published var editing: String?
+    /// The project the board shows, and new notes go into; empty for all notes.
+    @Published var project = ""
     @Published var sheet: Sheet?
     @Published var alert: LinkAlert?
     @Published var pickingFolder = false
@@ -157,7 +162,17 @@ final class AppRouter: ObservableObject {
     /// Opens a new note (or checklist) in the editor.
     func newNote(_ store: NoteStore, checklist: Bool = false) {
         sheet = nil
-        editing = store.create(color: "yellow", body: checklist ? "- [ ] " : "")
+        editing = store.create(color: "yellow", body: checklist ? "- [ ] " : "", folder: project)
+    }
+
+    /// Opens a note; a journal opens on today's page.
+    func edit(_ id: String) {
+        editing = Folders.isJournal(id) ? Folders.page(id, Day.today) : id
+    }
+
+    /// Opens a project's journal, which is made when there is none.
+    func openJournal(_ store: NoteStore, in project: String) {
+        do { edit(try store.createJournal(in: project)) } catch { alert = .problem(error.localizedDescription) }
     }
 
     /// `vaultstickies://` links, as on Android (`DeepLink.kt`):
@@ -183,9 +198,11 @@ final class AppRouter: ObservableObject {
         case "open":
             sheet = nil
             var n = (note ?? "").trimmingCharacters(in: .whitespaces)
-            if let slash = n.lastIndex(of: "/") { n = String(n[n.index(after: slash)...]) }
             if !n.isEmpty, !n.lowercased().hasSuffix(".md") { n += ".md" }
-            editing = (!n.isEmpty && store.note(n) != nil) ? n : nil
+            // The note's path in the notes folder; links may have more in front (the vault's path).
+            var parts = n.components(separatedBy: "/").filter { !$0.isEmpty && !$0.hasPrefix(".") }
+            while !parts.isEmpty && store.note(parts.joined(separator: "/")) == nil { parts.removeFirst() }
+            editing = parts.isEmpty ? nil : parts.joined(separator: "/")
         default: // board, show, and the bridge plugin's return after a sync
             sheet = nil
             editing = nil

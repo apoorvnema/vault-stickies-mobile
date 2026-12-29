@@ -24,6 +24,7 @@ import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
 import app.vaultstickies.ui.AppTheme
 import app.vaultstickies.ui.paperOf
@@ -89,6 +90,24 @@ class WidgetTest {
     private fun texts(rv: RemoteViews) = texts(rv.apply(app, AppWidgetHostView(app)))
 
     private fun checklist(name: String, n: Int) = "$name\n" + (1..n).joinToString("\n") { "- [ ] item number $it to buy" }
+
+    @Test
+    fun aWidgetShowsOneProject() = runBlocking {
+        vault.create("yellow", "Elsewhere"); vault.create("yellow", "Plan of work", "Work")
+        val day = java.time.LocalDate.of(2026, 12, 29)
+        vault.savePage(null, "Work/Journal/$day.md", "Wrote tests", "blue", pin = false, finalize = true)
+        val id = add(NotesWidgetReceiver::class.java)
+        single("Elsewhere.md") // Glance looks up the kinds of widgets only once
+        updateAppWidgetState(app, id) { it[Widgets.FILTER] = Widgets.PROJECT + "Work" }
+        val shown = texts(NotesWidget().show(id)).joinToString("\n")
+        for (t in listOf("Work", "Plan of work", "Wrote tests", "Journal · Tue 29 Dec")) assertTrue(shown, t in shown)
+        assertTrue(shown, "Elsewhere" !in shown)
+        // The project gets another name, and the widget goes with it.
+        vault.renameFolder("Work", "Office")
+        Widgets.moved(app) { Folders.moved(it, "Work", "Office") }
+        assertTrue("Plan of work" in texts(NotesWidget().show(id)).joinToString("\n"))
+        vault.deleteFolder("Office"); Unit
+    }
 
     @Test
     fun manyChecklistsFitInOneMessage() = runBlocking {
