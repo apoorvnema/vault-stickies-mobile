@@ -25,6 +25,7 @@ import androidx.work.WorkManager
 import app.vaultstickies.MainActivity
 import app.vaultstickies.data.Vault
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -44,7 +45,9 @@ import java.time.LocalDate
 class ProjectsUiTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val vault get() = Vault.get(app)
-    private val ui = createAndroidComposeRule<MainActivity>()
+    // As in the app, screens load on the main thread. The rule's own dispatcher goes on
+    // wherever a file was read, where a change can miss its redraw and leave the page blank.
+    private val ui = createAndroidComposeRule<MainActivity>(StandardTestDispatcher())
 
     @get:Rule val rules: RuleChain = RuleChain.outerRule(object : ExternalResource() {
         override fun before() {
