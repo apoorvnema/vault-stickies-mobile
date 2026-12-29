@@ -86,6 +86,10 @@ final class EditorController: ObservableObject {
     func mark(_ m: String) { view?.wrapSelection(m) }
     func divider() { view?.insertDivider() }
     func focus() { view?.becomeFirstResponder() }
+
+    /// Called with the line the cursor is on, for its reminder.
+    var onRemind: ((Int) -> Void)?
+    func remind() { if let v = view { onRemind?(v.cursorLine) } }
 }
 
 /// A Markdown text view that styles as you type: headings large and bold,
@@ -150,6 +154,9 @@ final class MarkdownTextView: UITextView, UITextViewDelegate {
                     storage.addAttribute(.foregroundColor, value: faint, range: NSRange(location: at, length: len))
                 }
             }
+            if p.kind == .task, let r = Remind.range(line) {
+                storage.addAttribute(.foregroundColor, value: faint, range: NSRange(location: at + r.location, length: r.length))
+            }
             for sp in InlineMd.spans(line) {
                 let vis = NSRange(location: at + sp.visible.location, length: sp.visible.length)
                 let whole = NSRange(location: at + sp.whole.location, length: sp.whole.length)
@@ -173,6 +180,11 @@ final class MarkdownTextView: UITextView, UITextViewDelegate {
     }
 
     // MARK: editing helpers
+
+    /// The number of the line with the cursor.
+    var cursorLine: Int {
+        (text as NSString).substring(to: selectedRange.location).components(separatedBy: "\n").count - 1
+    }
 
     private func lineRange(at loc: Int) -> NSRange {
         (text as NSString).lineRange(for: NSRange(location: min(loc, (text as NSString).length), length: 0))
@@ -249,7 +261,11 @@ final class MarkdownTextView: UITextView, UITextViewDelegate {
             }
             if before >= p.length {
                 let cont = MdEdit.continuation(p)
-                replace(range, with: "\n" + cont, cursor: range.location + 1 + (cont as NSString).length)
+                // A reminder right after the cursor stays with its item.
+                let end = lr.location + lr.length
+                let rest = ns.substring(with: NSRange(location: range.location, length: end - range.location))
+                let at = p.kind == .task && Remind.of(rest) != nil && Remind.strip(rest).isEmpty ? end : range.location
+                replace(NSRange(location: at, length: 0), with: "\n" + cont, cursor: at + 1 + (cont as NSString).length)
                 return false
             }
         }
@@ -364,6 +380,7 @@ struct MarkdownEditor: UIViewRepresentable {
         @MainActor @objc func indent() { c.indent(2) }
         @MainActor @objc func bold() { c.mark("**") }
         @MainActor @objc func divider() { c.divider() }
+        @MainActor @objc func remind() { c.remind() }
         @MainActor @objc func done() { c.view?.resignFirstResponder() }
     }
 
@@ -378,6 +395,7 @@ struct MarkdownEditor: UIViewRepresentable {
         bar.items = [
             item("list.bullet", "Bulleted list", #selector(Coordinator.bullet)), gap,
             item("checklist", "Checklist", #selector(Coordinator.task)), gap,
+            item("bell", "Remind me of this item", #selector(Coordinator.remind)), gap,
             item("textformat.size", "Heading", #selector(Coordinator.heading)), gap,
             item("decrease.indent", "Outdent", #selector(Coordinator.outdent)), gap,
             item("increase.indent", "Indent", #selector(Coordinator.indent)), gap,

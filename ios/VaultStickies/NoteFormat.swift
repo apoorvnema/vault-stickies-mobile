@@ -91,6 +91,7 @@ enum NoteFormat {
         for line in body.components(separatedBy: "\n") {
             var t = String(line.trimmingCharacters(in: .whitespaces).drop(while: { "#->* ".contains($0) }))
             for p in ["[ ] ", "[x] ", "[X] "] where t.hasPrefix(p) { t = String(t.dropFirst(p.count)) }
+            t = Remind.strip(t)
             t = t.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "~~", with: "")
                 .replacingOccurrences(of: "==", with: "").trimmingCharacters(in: .whitespaces)
             if !t.isEmpty { return t }
@@ -155,6 +156,10 @@ enum NoteFormat {
 
     static func setPinned(_ p: inout Parsed, _ pinned: Bool) {
         if pinned { fmSet(&p.fm, "pinned", "true") } else { fmRemove(&p.fm, "pinned") }
+    }
+
+    static func setReminder(_ p: inout Parsed, _ at: Date?) {
+        if let at { fmSet(&p.fm, Remind.key, Remind.format(at)) } else { fmRemove(&p.fm, Remind.key) }
     }
 
     /// True when a body has no text besides empty list or checkbox markers.
