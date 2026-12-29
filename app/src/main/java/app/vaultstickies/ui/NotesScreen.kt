@@ -73,6 +73,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.zIndex
+import androidx.activity.compose.BackHandler
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Note
 import kotlinx.coroutines.delay
 import app.vaultstickies.MainViewModel
@@ -94,12 +96,19 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
-    LaunchedEffect(vm.undoTrash) {
-        if (vm.undoTrash == null) return@LaunchedEffect
-        val r = snack.showSnackbar("Note moved to Trash", actionLabel = "Undo", duration = SnackbarDuration.Short)
-        if (r == SnackbarResult.ActionPerformed) vm.undoDelete() else vm.undoTrash = null
+    var moving by remember { mutableStateOf<Note?>(null) }
+    LaunchedEffect(vm.undo) {
+        val u = vm.undo ?: return@LaunchedEffect
+        val r = snack.showSnackbar(u.text, actionLabel = "Undo", duration = SnackbarDuration.Short)
+        if (r == SnackbarResult.ActionPerformed) vm.undoLast() else vm.undo = null
     }
-    fun actions(id: String) = CardActions(
+    BackHandler(vm.folder.isNotEmpty()) { vm.folder = "" }
+    moving?.let { n -> MoveDialog(n, vm) { moving = null } }
+    // Letting go after a long press is a click to the card too; that press opened its menu.
+    fun open(n: Note) { if (drag.id != n.id) vm.screen = Screen.Editor(n.id) }
+    fun projectOf(n: Note) = n.folder.takeIf { it != vm.folder }?.let(Folders::label).orEmpty()
+    fun actions(n: Note): CardActions = n.id.let { id -> CardActions(
+        onMove = { moving = n }.takeIf { vm.folders != null && journalLabel(n) == null },
         onPin = { vm.setPinned(id, it) },
         onColor = { vm.setColor(id, it) },
         onDelete = { vm.delete(id) },
@@ -107,7 +116,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
         onFloat = { vm.float(id) },
         menuOpen = menuFor == id,
         onMenu = { menuFor = if (it) id else null },
-    )
+    ) }
 
     // Long-press a card and move it to reorder, or into the other section to
     // pin or unpin it, like the desktop board. A long press without moving
@@ -132,7 +141,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                 onDragStart = { touch ->
                     val info = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == n.id } ?: return@detectDragGesturesAfterLongPress
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    drag.begin(n.id, info.offset.toOffset(), touch, vm.notes)
+                    drag.begin(n.id, info.offset.toOffset(), touch, vm.visibleNotes())
                 },
                 onDrag = { change, amount ->
                     change.consume()
@@ -143,7 +152,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                     val board = drag.board
                     val id = drag.id
                     if (board != null && id != null) {
-                        if (drag.total.getDistance() < 24f && drag.order == vm.notes.map { it.id to it.pinned }) {
+                        if (drag.total.getDistance() < 24f && drag.order == vm.visibleNotes().map { it.id to it.pinned }) {
                             menuFor = id
                         } else {
                             vm.reorder(board, id, board.first { it.id == id }.pinned)
@@ -151,7 +160,11 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                     }
                     drag.end()
                 },
-                onDragCancel = { drag.end() },
+                onDragCancel = {
+                    // The card's click took the finger going up: a press that didn't move.
+                    if (drag.id == n.id && drag.total.getDistance() < 24f) menuFor = n.id
+                    drag.end()
+                },
             )
         }
 
@@ -178,7 +191,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         floatingActionButton = {
-            FloatingActionButton(onClick = { vm.screen = Screen.Editor(null) }, containerColor = MaterialTheme.colorScheme.primaryContainer) {
+            FloatingActionButton(onClick = { vm.screen = Screen.Editor(null, folder = vm.folder) }, containerColor = MaterialTheme.colorScheme.primaryContainer) {
                 Icon(Icons.Filled.Add, "New note")
             }
         },
@@ -226,6 +239,10 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                             DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; vm.refresh() })
                             DropdownMenuItem(text = { Text("Show stickies") }, onClick = { menu = false; vm.floatRequest = MainViewModel.FloatRequest(null, showAll = true) })
                             DropdownMenuItem(text = { Text("New sticky") }, onClick = { menu = false; vm.float(null) })
+                            if (vm.folders != null) DropdownMenuItem(
+                                text = { Text(if (vm.journalIn(vm.folder) == null) "Add a daily journal" else "Open journal") },
+                                onClick = { menu = false; vm.openJournal(vm.folder) },
+                            )
                             DropdownMenuItem(text = { Text("Trash") }, onClick = { menu = false; vm.openTrash() })
                             DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; vm.screen = Screen.Settings })
                             DropdownMenuItem(text = { Text("Pick a folder") }, onClick = { menu = false; onPickFolder() })
@@ -242,6 +259,7 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                 }
             }
 
+            ProjectRow(vm)
             vm.update?.let { r ->
                 if (!vm.updateBannerHidden) UpdateBanner(vm, r.version)
             }
@@ -261,9 +279,9 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                     if (vm.query.isEmpty()) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "composer") {
                             Composer(
-                                onText = { vm.screen = Screen.Editor(null) },
-                                onChecklist = { vm.screen = Screen.Editor(null, checklist = true) },
-                                onAdd = { vm.screen = Screen.Editor(null, add = it) },
+                                onText = { vm.screen = Screen.Editor(null, folder = vm.folder) },
+                                onChecklist = { vm.screen = Screen.Editor(null, checklist = true, folder = vm.folder) },
+                                onAdd = { vm.screen = Screen.Editor(null, folder = vm.folder, add = it) },
                             )
                         }
                     }
@@ -274,8 +292,8 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                         }
                         items(pinned, key = { it.id }) { n ->
                             NoteCard(
-                                n, onOpen = { vm.screen = Screen.Editor(n.id) }, onToggle = { l, t -> vm.toggleTask(n.id, l, t) },
-                                actions = actions(n.id),
+                                n, onOpen = { open(n) }, onToggle = { l, t -> vm.toggleTask(n.id, l, t) },
+                                actions = actions(n), project = projectOf(n),
                                 modifier = (if (drag.id == n.id) Modifier else Modifier.animateItem()).draggableCard(n),
                             )
                         }
@@ -283,15 +301,15 @@ fun NotesScreen(vm: MainViewModel, onPickFolder: () -> Unit) {
                     }
                     items(others, key = { it.id }) { n ->
                         NoteCard(
-                            n, onOpen = { vm.screen = Screen.Editor(n.id) }, onToggle = { l, t -> vm.toggleTask(n.id, l, t) },
-                            actions = actions(n.id),
+                            n, onOpen = { open(n) }, onToggle = { l, t -> vm.toggleTask(n.id, l, t) },
+                            actions = actions(n), project = projectOf(n),
                             modifier = (if (drag.id == n.id) Modifier else Modifier.animateItem()).draggableCard(n),
                         )
                     }
                     if (visible.isEmpty() && !vm.loading) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "empty") {
                             Text(
-                                if (vm.query.isEmpty()) "Notes you add appear here" else "No matching notes",
+                                if (vm.query.isNotEmpty()) "No matching notes" else if (vm.folder.isNotEmpty()) "No notes in this project yet" else "Notes you add appear here",
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                 modifier = Modifier.padding(32.dp),
                             )

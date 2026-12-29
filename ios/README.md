@@ -74,6 +74,16 @@ While the app is open, an edit syncs 2 seconds later. Changes from the computer
 arrive at once, and changes from a server within 30 seconds. iOS also lets the
 app sync now and then in the background, but iOS decides when.
 
+## Projects and the daily journal
+
+As on Android: the row above the cards has your projects, which are folders in
+the notes folder. Tap a project to see only its notes, and tap it again to
+rename or delete it or to add a journal. **Move to a project** is under a long
+press on a card. A journal is one card with a page for each day: swipe, use the
+arrows, or tap the day for a calendar. Pages are notes such as
+`Work/Journal/2026-12-29.md`, made once you write something. There are no
+projects when the notes folder is itself a whole Obsidian vault.
+
 ## Reminders
 
 Set one on a whole note (the bell at the top of the editor, or **Remind me…**

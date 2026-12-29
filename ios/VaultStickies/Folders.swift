@@ -1,5 +1,45 @@
 import Foundation
 
+/// Days as the other apps write them: `2026-12-29`, whatever calendar the phone uses.
+enum Day {
+    static let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.locale = Locale.current
+        c.firstWeekday = Calendar.current.firstWeekday
+        return c
+    }()
+
+    static var today: String { string(Date()) }
+
+    static func string(_ d: Date) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// Noon on that day, which no clock change moves to another day.
+    static func date(_ s: String) -> Date? {
+        let p = s.split(separator: "-", omittingEmptySubsequences: false).compactMap { Int($0) }
+        guard p.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: 12))
+    }
+
+    static func add(_ n: Int, to s: String) -> String {
+        date(s).flatMap { calendar.date(byAdding: .day, value: n, to: $0) }.map(string) ?? s
+    }
+
+    /// "Today", "Yesterday", or "Mon 29 Dec" (with the year when it isn't this one).
+    static func label(_ s: String, today: String = Day.today) -> String {
+        if s == today { return "Today" }
+        if s == add(-1, to: today) { return "Yesterday" }
+        if s == add(1, to: today) { return "Tomorrow" }
+        guard let d = date(s) else { return s }
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.dateFormat = s.prefix(4) == today.prefix(4) ? "EEE d MMM" : "EEE d MMM yyyy"
+        return f.string(from: d)
+    }
+}
+
 /// Project folders and journals, as in the other apps.
 ///
 /// A project is a subfolder of the notes folder; a note's id is its path inside
@@ -22,6 +62,55 @@ enum Folders {
 
     static func fileOf(_ id: String) -> String {
         id.lastIndex(of: "/").map { String(id[id.index(after: $0)...]) } ?? id
+    }
+
+    static func isIn(_ id: String, _ folder: String) -> Bool { folder.isEmpty || id.hasPrefix(folder + "/") }
+
+    static func isJournal(_ id: String) -> Bool { id.hasSuffix("/") }
+
+    static func isJournalFolder(_ path: String) -> Bool { fileOf(path).caseInsensitiveCompare(journal) == .orderedSame }
+
+    /// The day (`2026-12-29`) a page file is for; nil for other notes.
+    static func dateOf(_ file: String) -> String? {
+        guard file.hasSuffix(".md") else { return nil }
+        let day = String(file.dropLast(3))
+        // Reading and writing it again gives the same only for a real day.
+        return Day.date(day).map(Day.string) == day ? day : nil
+    }
+
+    /// For a journal's page: the journal's id and the page's day.
+    static func pageOf(_ id: String) -> (journal: String, day: String)? {
+        let folder = folderOf(id)
+        guard !isJournal(id), isJournalFolder(folder), let day = dateOf(fileOf(id)) else { return nil }
+        return (folder + "/", day)
+    }
+
+    static func page(_ journal: String, _ day: String) -> String { "\(journal)\(day).md" }
+
+    /// A project's name for display: `A / B` for one inside another.
+    static func label(_ path: String) -> String { path.replacingOccurrences(of: "/", with: " / ") }
+
+    /// `id` after the folder `from` became `to`; both without a slash at the end.
+    static func moved(_ id: String, from: String, to: String) -> String {
+        id.hasPrefix(from + "/") ? to + id.dropFirst(from.count) : id
+    }
+
+    /// The folders in `dir`, journals too, by their path there. None in a whole vault.
+    static func all(in dir: URL) -> [String] {
+        guard !isVaultRoot(dir) else { return [] }
+        let fm = FileManager.default
+        var out: [String] = []
+        func walk(_ folder: URL, _ prefix: String, _ depth: Int) {
+            for u in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] {
+                let name = u.lastPathComponent
+                guard !name.hasPrefix("."), (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                if prefix.isEmpty && name.caseInsensitiveCompare(attachments) == .orderedSame { continue }
+                out.append(prefix + name)
+                if depth + 1 < maxDepth { walk(u, "\(prefix)\(name)/", depth + 1) }
+            }
+        }
+        walk(dir, "", 1)
+        return out.sorted { $0.lowercased() < $1.lowercased() }
     }
 
     /// `folder/name`, or just `name` at the top.

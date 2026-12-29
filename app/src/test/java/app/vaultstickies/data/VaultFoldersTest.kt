@@ -78,4 +78,84 @@ class VaultFoldersTest {
         assertEquals(listOf("Note.md"), v.syncList().map { it.name })
         assertFalse(v.syncSubfolders())
     }
+
+    private fun refused(block: suspend () -> Unit) =
+        assertTrue(runCatching { runBlocking { block() } }.exceptionOrNull() is IllegalArgumentException)
+
+    @Test
+    fun projects() = runBlocking {
+        put("Top.md"); put("attachments/pic.md"); put("Work/Plan.md")
+        assertEquals("Home", v.createFolder(" Home "))
+        assertEquals(listOf("Home", "Work"), v.board().folders!!.map { it.path })
+        for (bad in listOf("", "home", "journal", "Attachments")) refused { v.createFolder(bad) }
+
+        assertEquals("Home/Top.md", v.move("Top.md", "Home"))
+        put("Home/Plan.md", "other")
+        assertEquals("Home/Plan 2.md", v.move("Work/Plan.md", "Home"))
+        assertEquals("other", v.read("Home/Plan.md")!!.body)
+        assertEquals("Plan 2.md", v.move("Home/Plan 2.md", ""))
+
+        v.saveOrder(listOf("Home/Top.md", "Plan 2.md", "Home/Plan.md"))
+        refused { v.renameFolder("Home", "work") }
+        assertEquals("HOME", v.renameFolder("Home", "HOME"))
+        assertEquals("House", v.renameFolder("HOME", "House"))
+        assertEquals(listOf("House/Top.md", "Plan 2.md", "House/Plan.md"), v.board().notes.map { it.id }.filter { "attach" !in it })
+
+        val gone = v.deleteFolder("House")
+        assertEquals(setOf("House/Top.md", "House/Plan.md"), gone.map { it.id }.toSet())
+        assertFalse(File(dir, "House").exists())
+        gone.forEach { v.restore(it.trash, it.id) }
+        assertEquals("other", v.read("House/Plan.md")!!.body)
+    }
+
+    @Test
+    fun aJournalIsOneNoteWithPages() = runBlocking {
+        val j = v.createJournal("Work")
+        assertEquals("Work/Journal/", j)
+        assertEquals(j, v.createJournal("Work"))
+        assertEquals(emptyList<Note>(), v.board().notes.single().pages)
+        assertEquals("Work", v.read(j)!!.folder)
+
+        val a = Folders.page(j, LocalDate.of(2026, 12, 28)); val b = Folders.page(j, LocalDate.of(2026, 12, 29))
+        val blank = Vault.Base("", "blue")
+        // Looking at a day doesn't make a page.
+        v.savePage(blank, a, "", "blue", pin = false, finalize = true)
+        assertNull(v.read(a))
+        v.savePage(blank, a, "- [ ] old", "blue", pin = true, finalize = false)
+        assertTrue(v.read(a)!!.pinned)
+        v.savePage(Vault.Base("", "pink"), b, "new", "pink", pin = false, finalize = true)
+        put("Work/Journal/Ideas.md")
+
+        val card = v.board().notes.first { it.pages != null }
+        assertEquals(listOf(b, a), card.pages!!.map { it.id })
+        assertEquals(j to "new", card.id to card.body)
+        assertEquals("pink", card.color)
+        assertEquals(setOf("Work/Journal/", "Work/Journal/Ideas.md"), v.board().notes.map { it.id }.toSet())
+        assertEquals(3, v.list().size)
+        assertEquals(setOf(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 29)), v.journalDays(j))
+
+        // The card's pin and color are the latest page's.
+        v.setPinned(j, true); v.setColor(j, "green")
+        assertTrue(v.read(b)!!.pinned); assertEquals("green", v.read(b)!!.color); assertEquals("blue", v.read(a)!!.color)
+
+        // An emptied page goes away.
+        v.savePage(Vault.Base("new", "green"), b, "", "green", pin = true, finalize = true)
+        assertNull(v.read(b))
+        assertEquals("- [ ] old", v.read(j)!!.body)
+
+        // Deleting the journal leaves its other notes.
+        val gone = v.deleteFolder(j)
+        assertEquals(listOf(a), gone.map { it.id })
+        assertTrue(File(dir, "Work/Journal/Ideas.md").exists())
+        v.restore(gone[0].trash, gone[0].id)
+        assertEquals("- [ ] old", v.read(a)!!.body)
+    }
+
+    @Test
+    fun aWholeVaultHasNoProjects() = runBlocking {
+        put("Note.md"); File(dir, ".obsidian").mkdirs()
+        assertNull(v.board().folders)
+        refused { v.createFolder("A") }
+        refused { v.createJournal("") }
+    }
 }

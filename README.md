@@ -16,6 +16,24 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
 - Drag to reorder, like the desktop board: long-press a card and move it.
   Drop it in the other section to pin or unpin it. New and edited notes go to
   the top. The order is kept on this phone only, as the desktop keeps its own.
+- Projects: the row above the board. **New project** makes a folder in the notes
+  folder, and a chosen project shows only its notes; new notes go into it. Tap
+  the chosen project again to add a journal, rename it or delete it (its notes go
+  to Trash, with **Undo**). A card's long-press menu has **Move to a project…**.
+  - Projects sync as folders, the same on every device. Folders in folders show
+    as `A / B`. An empty project stays on this phone until it has a note.
+  - A notes folder that is itself a whole Obsidian vault has no projects: its
+    folders are the rest of your vault. Pick a folder inside it, such as `Sticky`.
+  - Every device needs a version with projects. An older one doesn't show these
+    notes, and treats a note moved into a project as deleted.
+- Daily journal: ⋮ → **Add a daily journal** (or a project's menu). It is one card
+  and one sticky, with a page for each day: swipe, use the arrows, or tap the day
+  for a calendar where days with a page have a dot. It opens on today.
+  - Pages are notes named by date, such as `Work/Journal/2026-12-29.md`. A day
+    gets one only once you write something. Obsidian's Daily notes plugin can use
+    the same folder.
+  - The card shows the latest page. Its color and reminder are that page's; a new
+    page takes over the color and pin.
 - Live Markdown editor, like the desktop sticky: markers such as `**` and `~~`
   are hidden and show (faded) only where the cursor is.
   - Type `[] `, `- `, `# `, `## `, `### ` or `---` at the start of a line.
@@ -210,6 +228,7 @@ A SwiftUI version with the same notes and sync is in [`ios/`](ios/). It can be i
 ## Code map
 
 - `note/NoteFormat.kt`: parse/compose, frontmatter edits (mirrors the desktop `lib.rs`)
+- `data/Folders.kt`: projects and journals as paths (mirrors the desktop `folders.rs`)
 - `data/Vault.kt`, `data/Store.kt`: note operations over app storage or a SAF folder, trash
 - `sync/`: the app's own sync: settings and Keystore secrets, WorkManager scheduling, the folder handed to the engine, finding the paired computer (`PeerFinder`)
 - `rust/`: Kotlin bindings (UniFFI) for the shared Rust sync engine

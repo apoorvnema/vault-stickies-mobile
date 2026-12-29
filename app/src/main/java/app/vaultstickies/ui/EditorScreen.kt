@@ -104,6 +104,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
 import app.vaultstickies.data.NoteImages
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
 import app.vaultstickies.note.Drawing
 import app.vaultstickies.note.Images
@@ -121,11 +122,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import androidx.compose.runtime.mutableIntStateOf
 import app.vaultstickies.sync.CloudSync
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Composable
 fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
-    val handle = remember(screen.key) { MainViewModel.EditorHandle(screen.id) }
+    // A journal opens on today's page; each day is a note of its own.
+    val noteId = remember(screen.key) { screen.id?.let { if (Folders.isJournal(it)) Folders.page(it, LocalDate.now()) else it } }
+    val page = remember(screen.key) { noteId?.let(Folders::pageOf) }
+    var days by remember(page?.first) { mutableStateOf(emptySet<LocalDate>()) }
+    val handle = remember(screen.key) { MainViewModel.EditorHandle(noteId, screen.folder) }
     val state = remember(screen.key) { EditorState() }
     var loaded by remember(screen.key) { mutableStateOf(false) }
     var color by remember(screen.key) { mutableStateOf("yellow") }
@@ -175,9 +181,21 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     }
 
     LaunchedEffect(screen.key) {
-        val id = screen.id
+        val id = noteId
+        if (page != null) days = runCatching { vm.vault.journalDays(page.first) }.getOrDefault(days)
         if (id != null) {
-            val n = runCatching { vm.vault.read(id) }.getOrNull()
+            val n = runCatching { vm.readNote(id) }.getOrNull()
+            if (n == null && page != null) {
+                // A day without a page yet looks like the journal's latest.
+                val j = runCatching { vm.vault.read(page.first) }.getOrNull()
+                color = j?.color ?: color; pinned = j?.pinned ?: false
+                state.load("")
+                saved = "" to color
+                handle.base = Vault.Base("", color)
+                state.focusEnd()
+                loaded = true
+                return@LaunchedEffect
+            }
             if (n == null) {
                 vm.error = "Couldn't find that note."
                 vm.screen = Screen.Notes
@@ -229,6 +247,9 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         }
     }
 
+    fun turnTo(day: LocalDate) {
+        if (page != null) vm.screen = Screen.Editor(Folders.page(page.first, day))
+    }
     // Save when the app goes to the background.
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner, screen.key) {
@@ -288,6 +309,13 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     }
     // "Take a note" with a photo or drawing.
     LaunchedEffect(screen.key, loaded) { if (loaded) screen.add?.let { if (!handle.added) { handle.added = true; add(it) } } }
+
+    // Left open on today, the journal turns to the new day after midnight.
+    LaunchedEffect(screen.key, loaded) {
+        if (!loaded || page?.second != LocalDate.now()) return@LaunchedEffect
+        while (page.second == LocalDate.now() || (body() to color) != saved || drawing != null || busy) delay(10_000)
+        turnTo(LocalDate.now())
+    }
 
     drawing?.let { job ->
         DrawScreen(job.start) { svg ->
@@ -357,7 +385,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
                         }
                     })
                     DropdownMenuItem(text = { Text("Notes list") }, onClick = { menu = false; close() })
-                    DropdownMenuItem(text = { Text("Delete note") }, onClick = {
+                    DropdownMenuItem(text = { Text(if (page != null) "Delete this day" else "Delete note") }, onClick = {
                         menu = false
                         loaded = false // nothing more to save
                         vm.delete(handle)
@@ -380,7 +408,11 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             }
         }
 
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (page != null) JournalBar(page.second, days, p, onCalendar = {
+            scope.launch { runCatching { days = vm.vault.journalDays(page.first) } }
+        }, onDay = ::turnTo)
+
+        Column(Modifier.weight(1f).fillMaxWidth().then(if (page != null) Modifier.turnPages(page.second, ::turnTo) else Modifier).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             if (!loaded) return@Column
             reminder?.let { ReminderChip(it, p, Modifier.padding(bottom = 6.dp)) { askReminder() } }
             val textStyle = TextStyle(fontSize = 16.sp, color = p.ink, lineHeight = 23.sp)

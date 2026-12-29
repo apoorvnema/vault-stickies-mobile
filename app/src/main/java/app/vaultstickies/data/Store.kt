@@ -38,11 +38,17 @@ class FileStore(dir: File) : Store {
 
     override fun read(ref: String) = File(ref).readText(Charsets.UTF_8)
 
-    override fun write(ref: String, text: String) = File(ref).writeText(text, Charsets.UTF_8)
+    override fun write(ref: String, text: String) = writeBytes(ref, text.toByteArray())
 
     override fun readBytes(ref: String) = File(ref).readBytes()
 
-    override fun writeBytes(ref: String, data: ByteArray) = File(ref).writeBytes(data)
+    /** In one step, so that whoever reads the note meanwhile never finds it empty or cut off. */
+    override fun writeBytes(ref: String, data: ByteArray) {
+        val f = File(ref)
+        val tmp = File(f.parentFile, ".${f.name}.tmp")
+        tmp.writeBytes(data)
+        if (!tmp.renameTo(f)) { tmp.delete(); f.writeBytes(data) }
+    }
 
     override fun createFile(dir: String, name: String): String {
         val f = File(dir, name)

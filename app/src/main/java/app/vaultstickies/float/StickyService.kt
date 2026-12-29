@@ -35,6 +35,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.vaultstickies.MainActivity
 import app.vaultstickies.R
+import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
 import app.vaultstickies.note.NoteFormat
 import app.vaultstickies.remind.pickReminder
@@ -48,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /**
@@ -68,6 +70,11 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
         /** Saves outlive the service, so closing a sticky never loses text. */
         private val saves = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         private val saveLock = Mutex()
+
+        private var running: StickyService? = null
+
+        /** Open stickies follow notes that got another id. */
+        fun moved(change: (String) -> String) { running?.windows?.forEach { it.moved(change) } }
     }
 
     private val ssrc = SavedStateRegistryController.create(this)
@@ -77,13 +84,14 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
     private lateinit var wm: WindowManager
     private lateinit var prefs: FloatPrefs
     private val vault by lazy { Vault.get(this) }
-    private val windows = mutableListOf<Sticky>()
+    internal val windows = mutableListOf<Sticky>()
     private var newCount = 0
 
     override fun onCreate() {
         ssrc.performAttach()
         ssrc.performRestore(null)
         super.onCreate()
+        running = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         prefs = FloatPrefs(this)
         startInForeground()
@@ -106,6 +114,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
     }
 
     override fun onDestroy() {
+        running = null
         windows.toList().forEach { it.detach() }
         windows.clear()
         viewModelStore.clear()
@@ -115,18 +124,23 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
     // ------------------------------------------------------------ windows
 
     private fun open(id: String?, color: String) {
-        if (id != null) {
-            windows.firstOrNull { it.id == id }?.let { it.bringToFront(); return }
+        // A journal is one sticky, whatever day it shows; its own id opens today's page.
+        val page = id?.let(Folders::pageOf)
+        val journal = page?.first ?: id?.takeIf(Folders::isJournal)
+        val ref = journal ?: id
+        if (ref != null) {
+            windows.firstOrNull { it.ref == ref }?.let { w -> w.bringToFront(); page?.let { w.goToDay(it.second) }; return }
         }
-        val s = Sticky(id, color, cascade = windows.size)
+        val day = page?.second ?: LocalDate.now()
+        val s = Sticky(journal?.let { Folders.page(it, day) } ?: id, journal, day, color, cascade = windows.size)
         windows += s
         s.attach()
-        if (id != null) prefs.add(id)
+        if (ref != null) prefs.add(ref)
     }
 
     private fun close(s: Sticky, forget: Boolean) {
         s.save(finalize = true)
-        s.id?.let { if (forget) prefs.remove(it) }
+        s.ref?.let { if (forget) prefs.remove(it) }
         s.detach()
         windows.remove(s)
         if (windows.isEmpty()) stopSelf()
@@ -143,14 +157,21 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
 
     /** One floating sticky: its window, its note and its editor. */
-    inner class Sticky(@Volatile var id: String?, initialColor: String, cascade: Int) {
+    inner class Sticky(@Volatile var id: String?, @Volatile var journal: String?, startDay: LocalDate, initialColor: String, cascade: Int) {
+        /** What the sticky is remembered by: its note, or its journal. */
+        val ref get() = journal ?: id
+        /** For a journal: the day shown, and the days that have a page. */
+        var day by mutableStateOf(startDay)
+            private set
+        var days by mutableStateOf(emptySet<LocalDate>())
+            private set
         val createdHere = id == null
         val state = EditorState()
         var color by mutableStateOf(initialColor)
         var pinned by mutableStateOf(false)
         var reminder by mutableStateOf<java.time.LocalDateTime?>(null)
         var loaded by mutableStateOf(false)
-        var collapsed by mutableStateOf(id?.let { prefs.collapsed(it) } ?: false)
+        var collapsed by mutableStateOf(ref?.let { prefs.collapsed(it) } ?: false)
         var editing by mutableStateOf(false)
         var rawMode by mutableStateOf(false)
         var raw by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
@@ -170,14 +191,14 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-            val g = id?.let { prefs.geom(it) }
+            val g = ref?.let { prefs.geom(it) }
             if (g != null) { x = g.x; y = g.y; width = g.w; height = g.h } else {
                 x = dp(24 + 24 * (cascade % 6)); y = dp(120 + 32 * (cascade % 6))
             }
             if (collapsed) height = WindowManager.LayoutParams.WRAP_CONTENT
         }
         /** Height to restore after rolling up. */
-        private var fullHeight = id?.let { prefs.geom(it)?.h } ?: dp(320)
+        private var fullHeight = ref?.let { prefs.geom(it)?.h } ?: dp(320)
 
         private val frame = OverlayFrame(this@StickyService).apply {
             // Only a touch below the title bar starts typing; the bar moves the sticky.
@@ -216,7 +237,22 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                 return
             }
             saves.launch {
-                val n = runCatching { vault.read(nid) }.getOrNull()
+                // After a save that is still on its way, also for the page just left.
+                val n = saveLock.withLock { runCatching { vault.read(nid) }.getOrNull() }
+                val j = journal
+                if (j != null) loadDays()
+                if (id != nid) return@launch // turned on meanwhile
+                if (n == null && j != null) {
+                    // A day without a page yet looks like the journal's latest.
+                    val latest = runCatching { vault.read(j) }.getOrNull()
+                    if (id != nid) return@launch
+                    color = latest?.color ?: color; pinned = latest?.pinned ?: false; reminder = null
+                    state.load(""); if (editing) state.focusEnd()
+                    saved = "" to color
+                    base = Vault.Base("", color)
+                    loaded = true
+                    return@launch
+                }
                 if (n == null) {
                     toast("Couldn't find \"${NoteFormat.stem(nid)}\".")
                     close(this@Sticky, forget = true)
@@ -229,6 +265,33 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             }
         }
 
+        fun loadDays() {
+            val j = journal ?: return
+            saves.launch { runCatching { days = vault.journalDays(j) } }
+        }
+
+        /** Shows another day of the journal, keeping what was written on this one. */
+        fun goToDay(to: LocalDate) {
+            val j = journal ?: return
+            if (to == day || !loaded) return
+            save(finalize = true)
+            loaded = false; rawMode = false
+            day = to
+            id = Folders.page(j, to)
+            load()
+        }
+
+        /** Left open on today, the journal turns to the new day after midnight. */
+        fun checkMidnight(openedOn: LocalDate) {
+            if (day == openedOn && openedOn != LocalDate.now() && loaded && (body() to color) == saved) goToDay(LocalDate.now())
+        }
+
+        /** The note or journal has another id: it, or its project, was moved or renamed. */
+        fun moved(change: (String) -> String) {
+            journal = journal?.let(change)
+            id = id?.let(change)
+        }
+
         /** Picks up changes made elsewhere (the app, Obsidian sync) when nothing is unsaved here. */
         private fun reloadIfClean() {
             val nid = id ?: return
@@ -238,7 +301,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                 // Not while a save is on its way: that would read the old text.
                 val n = saveLock.withLock { runCatching { vault.read(nid) }.getOrNull() } ?: return@launch
                 // Only if nothing changed here meanwhile (typing, a color picked).
-                if ((body() to color) != before || saved != before) return@launch
+                if (id != nid || (body() to color) != before || saved != before) return@launch
                 pinned = n.pinned; reminder = n.reminder
                 show(n.body, n.color)
             }
@@ -262,9 +325,22 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             val b = body(); val c = color
             if (!finalize && saved == (b to c)) return
             saved = b to c
+            // A journal may show another day by the time this runs.
+            val shown = day
+            val from = base
+            val pin = pinned
             saves.launch {
                 saveLock.withLock {
                     runCatching {
+                        val page = journal?.let { Folders.page(it, shown) }
+                        if (page != null) {
+                            val here = { loaded && day == shown }
+                            val r = vault.savePage(if (here()) base else from, page, b, c, pin, finalize)
+                            if (here()) base = Vault.Base(b, c)
+                            if (here() && (body() to color) == (b to c) && (r.color != c || !NoteFormat.sameText(r.body, b))) show(r.body, r.color)
+                            if (r.copy != null) toast("This page was also changed elsewhere. That version was saved as a separate note.")
+                            return@runCatching
+                        }
                         val cur = id
                         if (cur == null) {
                             if (NoteFormat.isEffectivelyEmpty(b)) return@runCatching
@@ -325,7 +401,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
 
         fun geom() = FloatPrefs.Geom(params.x, params.y, params.width, fullHeight)
 
-        fun keepGeom() { id?.let { prefs.geom(it, geom()) } }
+        fun keepGeom() { ref?.let { prefs.geom(it, geom()) } }
 
         /** Rolls the sticky up to its title bar and back, like double-clicking the desktop sticky's bar. */
         fun toggleCollapsed() {
@@ -333,7 +409,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             if (collapsed) changeEditing(false)
             params.height = if (collapsed) WindowManager.LayoutParams.WRAP_CONTENT else fullHeight
             runCatching { wm.updateViewLayout(frame, params) }
-            id?.let { prefs.collapsed(it, collapsed) }
+            ref?.let { prefs.collapsed(it, collapsed) }
         }
 
         fun close() = close(this, forget = true)
@@ -342,7 +418,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
 
         fun togglePin(on: Boolean) {
             pinned = on
-            val nid = id ?: return
+            val nid = ref ?: return // a journal is pinned as a whole
             saves.launch { runCatching { vault.setPinned(nid, on) }; Widgets.refreshAll(this@StickyService) }
         }
 
@@ -358,9 +434,11 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             val nid = id
             loaded = false // nothing more to save
             if (nid != null) saves.launch {
-                runCatching { vault.delete(nid) }
+                saveLock.withLock { runCatching { vault.delete(nid) } }
                 Widgets.refreshAll(this@StickyService)
+                if (journal != null) load() // this day only: an empty page again
             }
+            if (journal != null) return
             nid?.let { prefs.remove(it) }
             detach()
             windows.remove(this)
