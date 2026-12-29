@@ -710,7 +710,8 @@ class Vault private constructor(private val context: Context?, private val fixed
     /** Adds an image; returns its file name. [kind] is `Photo` or `Drawing`. */
     suspend fun addImage(kind: String, ext: String, data: ByteArray): String = write { s ->
         require(data.size <= Images.MAX_BYTES) { "That image is too large (25 MB at most)." }
-        val file = Images.newName(kind, ext)
+        // Many photos in one second can draw the same name.
+        val file = generateSequence { Images.newName(kind, ext) }.first { it !in imageRefs }
         val ref = s.createFile(folder(s, s.root, Images.DIR, create = true)!!, file)
         s.writeBytes(ref, data)
         imageRefs = imageRefs + (file to ref)

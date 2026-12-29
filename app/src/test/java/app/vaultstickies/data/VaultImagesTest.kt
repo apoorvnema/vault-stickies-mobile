@@ -53,6 +53,12 @@ class VaultImagesTest {
     }
 
     @Test
+    fun manyImagesAtOnceGetNamesOfTheirOwn() = runBlocking {
+        val v = Vault.forTesting(FileStore(tmp.newFolder("Sticky")))
+        assertEquals(3000, List(3000) { v.addImage("Photo", "jpg", byteArrayOf(1)) }.toSet().size)
+    }
+
+    @Test
     fun filesTheUserPutThereStay() = runBlocking {
         val dir = tmp.newFolder("Sticky")
         File(dir, "attachments").mkdirs()
