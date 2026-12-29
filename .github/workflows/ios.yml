@@ -1,0 +1,86 @@
+name: iPhone app
+
+# Only runs when started by hand: GitHub often has no free Mac, and that must
+# not hold up pull requests or releases. Actions tab > iPhone app > Run workflow, or:
+#   gh workflow run ios.yml [-f version=0.7.0]
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Add it to this release, e.g. 0.7.0. Leave empty to only test and build."
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  # The iPhone/iPad app: Rust engine for iOS, unit tests on a simulator, and an
+  # unsigned .ipa (artifact Vault-Stickies-iOS) to sign with a free Apple ID
+  # when installing (see ios/README.md).
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # An empty version tests the chosen branch; a version builds that release's code.
+      - name: The release to add it to
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          v="${VERSION#v}"
+          gh release view "v$v" > /dev/null || { echo "::error::There is no release v$v to add the iPhone app to"; exit 1; }
+          git fetch --depth 1 origin "refs/tags/v$v:refs/tags/v$v"
+          git checkout "v$v"
+          echo "RELEASE_VERSION=$v" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ios
+      - name: Tools
+        run: brew install xcodegen
+      - name: Rust engine for iOS
+        run: ./ios/build-rust.sh
+      - name: Version from the release
+        if: env.RELEASE_VERSION != ''
+        working-directory: ios
+        run: |
+          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${RELEASE_VERSION}\"/" project.yml
+      - name: Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Unit tests (simulator)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          sim=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          ids = [x["udid"] for rt, xs in d.items() if "iOS" in rt for x in xs if x["name"].startswith("iPhone")]
+          print(ids[-1])')
+          xcodebuild test -project VaultStickies.xcodeproj -scheme VaultStickies \
+            -destination "id=$sim" -derivedDataPath build/test CODE_SIGNING_ALLOWED=NO | tail -n 80
+          exit ${PIPESTATUS[0]}
+      - name: Unsigned .ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project VaultStickies.xcodeproj -scheme VaultStickies \
+            -destination 'generic/platform=iOS' -archivePath build/VaultStickies.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tail -n 40
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "build/VaultStickies.xcarchive/Products/Applications/Vault Stickies.app" build/ipa/Payload/
+          name=VaultStickies.ipa
+          if [ -n "${RELEASE_VERSION:-}" ]; then name="VaultStickies-v${RELEASE_VERSION}.ipa"; fi
+          (cd build/ipa && zip -qry "../$name" Payload)
+          mkdir -p ../out && mv "build/$name" ../out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vault-Stickies-iOS
+          path: out/*.ipa
+      - name: Attach to the release
+        if: env.RELEASE_VERSION != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v$RELEASE_VERSION" "out/VaultStickies-v${RELEASE_VERSION}.ipa" --clobber
