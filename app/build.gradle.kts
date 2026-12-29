@@ -61,8 +61,8 @@ android {
         applicationId = "app.vaultstickies"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.6.1"
+        versionCode = 15
+        versionName = "0.6.2"
         // Only the ABIs the sync engine is built for (JNA alone ships more).
         ndk { abiFilters += rustAbis }
     }
