@@ -64,6 +64,69 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertTrue(store.trash.isEmpty)
     }
 
+    private func put(_ name: String, _ text: String) throws {
+        try Data(text.utf8).write(to: dir.appendingPathComponent(name))
+    }
+
+    private func file(_ name: String) throws -> String {
+        try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    /// The note was changed in Obsidian while the editor had it open.
+    func testSavingMergesEditsMadeOutside() throws {
+        try put("Shop.md", "---\ncolor: blue\naliases: [Shop]\n---\n- [ ] milk\n- [ ] eggs\n- [ ] bread\n- [ ] tea\n")
+        let sent = "- [ ] eggs\n- [ ] bread\n- [x] milk"
+        let r = store.saveFrom(NoteStore.Base(body: "- [ ] milk\n- [ ] eggs\n- [ ] bread", color: "yellow"), "Shop.md", body: sent, color: "yellow")
+        XCTAssertEqual(r, NoteStore.Saved(id: "Shop.md", body: "- [ ] eggs\n- [ ] bread\n- [ ] tea\n- [x] milk", color: "blue"))
+        XCTAssertEqual(store.note("Shop.md")?.body, r?.body)
+        XCTAssertTrue(try file("Shop.md").contains("aliases: [Shop]"))
+
+        // Closing an editor nothing was typed in leaves the outside edit alone.
+        let before = try file("Shop.md")
+        store.saveFrom(NoteStore.Base(body: "- [ ] milk", color: "yellow"), "Shop.md", body: "- [ ] milk", color: "yellow", finalize: true)
+        XCTAssertEqual(try file("Shop.md"), before)
+        XCTAssertEqual(store.notes.count, 1)
+    }
+
+    func testSavingOverAnEditOfTheSameLineKeepsBoth() throws {
+        try put("N.md", "---\ncolor: pink\n---\ncall mum tonight\n")
+        let r = store.saveFrom(NoteStore.Base(body: "call mum", color: "yellow"), "N.md", body: "call mum at 6", color: "yellow")
+        XCTAssertEqual(store.note("N.md")?.body, "call mum at 6")
+        let copy = try XCTUnwrap(r?.copy)
+        XCTAssertTrue(copy.hasPrefix("N (conflict "))
+        XCTAssertEqual(store.note(copy)?.body, "call mum tonight")
+        XCTAssertEqual(store.note(copy)?.color, "pink")
+        XCTAssertEqual(store.notes.count, 2)
+    }
+
+    func testTickingOnTheBoardKeepsEditsMadeOutside() throws {
+        try put("Shop.md", "- [ ] milk\n- [ ] eggs\n")
+        store.reload()
+        // The board still shows two items when the second one is ticked.
+        try put("Shop.md", "- [ ] tea\n- [ ] milk\n- [ ] eggs\n")
+        store.toggleTask("Shop.md", line: 1)
+        XCTAssertEqual(store.note("Shop.md")?.body, "- [ ] tea\n- [ ] milk\n- [x] eggs")
+    }
+
+    func testANoteDeletedElsewhereStaysDeletedUnlessTypedIn() {
+        let base = NoteStore.Base(body: "Hi", color: "yellow")
+        store.saveFrom(base, "Gone.md", body: "Hi", color: "yellow", finalize: true)
+        XCTAssertNil(store.note("Gone.md"))
+        store.saveFrom(base, "Gone.md", body: "Hi there", color: "yellow", finalize: true)
+        XCTAssertEqual(store.note("Gone.md")?.body, "Hi there")
+    }
+
+    func testANoteThatCannotBeReadIsNotOverwritten() throws {
+        let bytes = Data([0x48, 0x69, 0xFF, 0xFE, 0xFF])
+        try bytes.write(to: dir.appendingPathComponent("Odd.md"))
+        let base = NoteStore.Base(body: "Hi", color: "yellow")
+        XCTAssertNil(store.saveFrom(base, "Odd.md", body: "Hi there", color: "yellow"))
+        let r = store.saveFrom(base, "Odd.md", body: "Hi there", color: "yellow", finalize: true)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("Odd.md")), bytes)
+        let copy = try XCTUnwrap(r?.copy)
+        XCTAssertEqual(store.note(copy)?.body, "Hi there")
+    }
+
     func testFolderForTheSyncEngine() throws {
         let f = FileFolder(dir)
         let w = try f.write(name: "From sync.md", data: Data("Hi".utf8))

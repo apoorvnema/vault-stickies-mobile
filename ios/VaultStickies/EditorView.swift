@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Editing one note. Saves as you type (after a short pause) and when you leave;
-/// an empty new note is thrown away. Changes from a sync show up while you're
-/// not typing. Preview shows the note as on the board, with link cards and
+/// an empty new note is thrown away. Changes from a sync or another app show up
+/// while you're not typing, and are merged in when you are. Preview shows the note as on the board, with link cards and
 /// tasks to tick.
 struct EditorView: View {
     @EnvironmentObject var store: NoteStore
@@ -15,6 +15,8 @@ struct EditorView: View {
     @State private var pinned = false
     @State private var updated = ""
     @State private var saved = ""
+    /// The note this text started from, so that a save can tell what changed elsewhere.
+    @State private var base: NoteStore.Base?
     @State private var pending: Task<Void, Never>?
     @State private var gone = false
     @State private var preview = false
@@ -91,6 +93,7 @@ struct EditorView: View {
         .onAppear {
             guard !loaded, let n = store.note(id) else { return }
             text = n.body; saved = n.body; color = n.color; pinned = n.pinned; updated = n.updated
+            base = NoteStore.Base(body: n.body, color: n.color)
             // Notes open as a preview, as on Android; an empty one opens for typing.
             focusOnOpen = NoteFormat.isEffectivelyEmpty(n.body)
             preview = !focusOnOpen
@@ -107,16 +110,21 @@ struct EditorView: View {
             // A sync changed this note: show it, unless there's typing not saved yet.
             guard text == saved, let n = store.note(id) else { return }
             updated = n.updated
-            guard n.body != saved else { return }
-            text = n.body; saved = n.body; color = n.color; pinned = n.pinned
+            color = n.color; pinned = n.pinned
+            base = NoteStore.Base(body: n.body, color: n.color)
+            guard !NoteFormat.sameText(n.body, saved) else { return }
+            text = n.body; saved = n.body
         }
         .onDisappear {
             pending?.cancel()
             guard !gone else { return }
-            if NoteFormat.isEffectivelyEmpty(text) {
+            // Without a base the note never opened here, so there is nothing to save or throw away.
+            guard let base else { return }
+            let theirs = store.note(id)?.body ?? base.body
+            if NoteFormat.isEffectivelyEmpty(text), NoteFormat.sameText(theirs, base.body) {
                 store.delete(id, discardIfEmpty: true)
             } else {
-                id = store.save(id, body: text, color: color, finalize: true)
+                keep(store.saveFrom(base, id, body: text, color: color, finalize: true))
             }
         }
     }
@@ -131,8 +139,19 @@ struct EditorView: View {
 
     private func flush() {
         guard text != saved else { return }
-        saved = text
-        id = store.save(id, body: text, color: color)
+        // `saved` changes only after the save, so the store's own update isn't taken for an outside one.
+        keep(store.saveFrom(base, id, body: text, color: color))
         updated = store.note(id)?.updated ?? updated
+    }
+
+    /// Goes on from what a save left in the file. After a failed one (nil) the text still counts as unsaved.
+    private func keep(_ r: NoteStore.Saved?) {
+        guard let r else { return }
+        id = r.id
+        color = r.color
+        base = NoteStore.Base(body: r.body, color: r.color)
+        if !NoteFormat.sameText(r.body, text) { text = r.body }
+        saved = text
+        if r.copy != nil { router.alert = .keptBoth }
     }
 }
