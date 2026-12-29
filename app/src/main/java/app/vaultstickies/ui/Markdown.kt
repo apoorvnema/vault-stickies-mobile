@@ -1,6 +1,7 @@
 package app.vaultstickies.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -109,6 +110,9 @@ private val INLINE = Regex(
     """\*\*(.+?)\*\*|__(.+?)__|==(.+?)==|~~(.+?)~~|`([^`]+)`|\[\[([^\]|]+)(?:\|([^\]]+))?]]|\[([^\]]+)]\((https?:[^)\s]+)\)|(?<![*\w])\*([^*\s](?:[^*]*?[^*\s])?)\*(?![*\w])""",
 )
 
+/** Links stand out on light and dark paper alike. */
+private fun onPaper(ink: Color, light: Long, dark: Long) = Color(if (ink.luminance() > 0.5f) dark else light)
+
 private fun styleFor(m: MatchResult, ink: Color): SpanStyle {
     val g = m.groups
     return when {
@@ -116,8 +120,8 @@ private fun styleFor(m: MatchResult, ink: Color): SpanStyle {
         g[3] != null -> SpanStyle(background = Highlight, color = Color(0xFF202124))
         g[4] != null -> SpanStyle(textDecoration = TextDecoration.LineThrough)
         g[5] != null -> SpanStyle(fontFamily = FontFamily.Monospace, background = ink.copy(alpha = 0.08f))
-        g[6] != null -> SpanStyle(color = Color(0xFF5B3FB0), textDecoration = TextDecoration.Underline)
-        g[8] != null -> SpanStyle(color = Color(0xFF1A5FB4), textDecoration = TextDecoration.Underline)
+        g[6] != null -> SpanStyle(color = onPaper(ink, 0xFF5B3FB0, 0xFFCDBBFF), textDecoration = TextDecoration.Underline)
+        g[8] != null -> SpanStyle(color = onPaper(ink, 0xFF1A5FB4, 0xFF9CCBFF), textDecoration = TextDecoration.Underline)
         else -> SpanStyle(fontStyle = FontStyle.Italic)
     }
 }

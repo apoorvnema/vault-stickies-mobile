@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.ListView
 import android.widget.RemoteViews
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import androidx.glance.ExperimentalGlanceApi
 import androidx.glance.GlanceId
 import androidx.glance.appwidget.GlanceAppWidget
@@ -24,6 +25,8 @@ import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import app.vaultstickies.data.Vault
+import app.vaultstickies.ui.AppTheme
+import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -120,6 +123,31 @@ class WidgetTest {
     fun singleNoteShowsItsNoteFirst() = runBlocking {
         val rv = SingleNoteWidget().show(single(vault.create("green", "Groceries\n- [ ] milk")))
         assertEquals(listOf("Groceries", "milk"), texts(rv).filter { it.isNotEmpty() })
+    }
+
+    @Test
+    fun widgetsAreRedrawnInAnotherTheme() = runBlocking {
+        val note = vault.create("yellow", "Groceries\n- [ ] milk")
+        val id = single(note)
+        fun ink(rv: RemoteViews): Int {
+            fun find(v: View): TextView? = when (v) {
+                is TextView -> v.takeIf { it.text.toString() == "Groceries" }
+                is ListView -> (0 until (v.adapter?.count ?: 0)).firstNotNullOfOrNull { find(v.adapter.getView(it, null, v)) }
+                is ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) }
+                else -> null
+            }
+            return find(rv.apply(app, AppWidgetHostView(app)))!!.currentTextColor
+        }
+        try {
+            for (t in AppTheme.entries) {
+                AppTheme.set(app, t)
+                assertTrue("$t", SingleNoteWidget().changed(app, id))
+                val rv = SingleNoteWidget().show(id)
+                assertEquals("$t", paperOf("yellow", dark = t == AppTheme.DARK).ink.toArgb(), ink(rv))
+            }
+        } finally {
+            AppTheme.set(app, AppTheme.SYSTEM)
+        }
     }
 
     @Test

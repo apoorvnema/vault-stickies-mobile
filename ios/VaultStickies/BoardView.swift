@@ -108,7 +108,7 @@ struct BoardView: View {
             .accessibilityLabel("New checklist")
         }
         .buttonStyle(.plain)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(light: 0xFFFFFF, dark: 0x302F2D), in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
         .padding(.vertical, 4)
     }

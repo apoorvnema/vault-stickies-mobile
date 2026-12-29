@@ -132,8 +132,8 @@ enum InlineMd {
             case .strike: piece.strikethroughStyle = .single
             case .highlight: piece.backgroundColor = Color(hex: 0xFFE066); piece.foregroundColor = Color(hex: 0x202124)
             case .code: piece.font = .system(.body, design: .monospaced); piece.backgroundColor = ink.opacity(0.08)
-            case .wiki: piece.foregroundColor = Color(hex: 0x5B3FB0); piece.underlineStyle = .single
-            case .link(let url): piece.foregroundColor = Color(hex: 0x1A5FB4); piece.underlineStyle = .single; piece.link = URL(string: url)
+            case .wiki: piece.foregroundColor = Theme.wikiLink; piece.underlineStyle = .single
+            case .link(let url): piece.foregroundColor = Theme.link; piece.underlineStyle = .single; piece.link = URL(string: url)
             }
             out += piece
             at = sp.whole.location + sp.whole.length

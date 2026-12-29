@@ -30,6 +30,7 @@ struct VaultStickiesApp: App {
         .onChange(of: phase) { p in
             switch p {
             case .active:
+                AppTheme.apply()
                 store.reload()
                 store.purgeOldTrash()
                 sync.setActive(true)
@@ -61,6 +62,7 @@ struct RootView: View {
             if store.mode == nil { SetupView() } else { BoardView() }
         }
         .tint(Theme.accent)
+        .onAppear { AppTheme.apply() }
         .fileImporter(isPresented: $router.pickingFolder, allowedContentTypes: [.folder]) { r in
             switch r {
             case let .success(url):

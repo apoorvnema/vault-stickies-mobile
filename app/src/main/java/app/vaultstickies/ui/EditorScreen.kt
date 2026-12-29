@@ -219,10 +219,11 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     val p = paperOf(color)
     // The note's color runs behind the status bar: light icons on a charcoal note.
     val view = LocalView.current
+    val dark = LocalDark.current
     DisposableEffect(view, p) {
         val bars = (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
         bars?.isAppearanceLightStatusBars = p.paper.luminance() > 0.5f
-        onDispose { bars?.isAppearanceLightStatusBars = true }
+        onDispose { bars?.isAppearanceLightStatusBars = !dark }
     }
     Column(Modifier.fillMaxSize().background(p.paper).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().background(p.bar).padding(horizontal = 4.dp)) {

@@ -25,11 +25,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +42,9 @@ import app.vaultstickies.BuildConfig
 import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
 import app.vaultstickies.update.Updater
+import app.vaultstickies.widget.Widgets
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +64,8 @@ fun SettingsScreen(vm: MainViewModel) {
         ) {
             Text("Notes in", style = MaterialTheme.typography.labelLarge)
             Text(vm.folderLabel.ifEmpty { "Not chosen" }, style = MaterialTheme.typography.bodyMedium)
+            HorizontalDivider()
+            ThemeSetting()
             HorizontalDivider()
             SyncSettings(onSaved = { vm.loadSync() })
             HorizontalDivider()
@@ -79,6 +88,27 @@ fun SettingsScreen(vm: MainViewModel) {
         }
     }
     InstallPermissionDialog(vm)
+}
+
+/** Light, dark or the phone's own theme; applies at once, to the widgets too. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThemeSetting() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Text("Theme", style = MaterialTheme.typography.labelLarge)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        AppTheme.entries.forEachIndexed { i, t ->
+            SegmentedButton(
+                selected = AppTheme.current == t,
+                onClick = {
+                    AppTheme.set(ctx, t)
+                    scope.launch(NonCancellable) { Widgets.refreshAll(ctx.applicationContext) }
+                },
+                shape = SegmentedButtonDefaults.itemShape(i, AppTheme.entries.size),
+            ) { Text(t.label, maxLines = 1) }
+        }
+    }
 }
 
 /** "Update" button, or the download's progress. */

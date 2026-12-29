@@ -1,0 +1,11 @@
+<!-- Widget backgrounds that follow the phone's light or dark theme. -->
+<resources>
+    <item name="paper_yellow" type="drawable">@drawable/paper_yellow_light</item>
+    <item name="paper_green" type="drawable">@drawable/paper_green_light</item>
+    <item name="paper_pink" type="drawable">@drawable/paper_pink_light</item>
+    <item name="paper_purple" type="drawable">@drawable/paper_purple_light</item>
+    <item name="paper_blue" type="drawable">@drawable/paper_blue_light</item>
+    <item name="paper_gray" type="drawable">@drawable/paper_gray_light</item>
+    <item name="paper_charcoal" type="drawable">@drawable/paper_charcoal_light</item>
+    <item name="widget_bg" type="drawable">@drawable/widget_bg_light</item>
+</resources>

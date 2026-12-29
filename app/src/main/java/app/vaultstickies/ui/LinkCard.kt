@@ -59,7 +59,7 @@ fun LinkCard(
     val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(shape)
-            .background(if (p.ink == PAPERS.getValue("charcoal").ink) p.swatch else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.55f))
+            .background(androidx.compose.ui.graphics.Color.White.copy(alpha = if (p.isDark) 0.1f else 0.55f))
             .clickable { runCatching { uri.openUri(url) } },
     ) {
         Column {
