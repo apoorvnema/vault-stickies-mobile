@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 struct Note: Identifiable, Equatable {
-    /// The file name, e.g. `Groceries.md` (the same id the other apps use).
+    /// The path in the notes folder, e.g. `Groceries.md` or `Project A/Plan.md` (the same id the other apps use).
     let id: String
     let title: String
     let body: String
@@ -102,7 +102,7 @@ final class NoteStore: ObservableObject {
             }
         case nil:
             // Before 0.6 the app always used its own folder: keep using it when it has notes.
-            if !noteFiles(in: Self.appDir).isEmpty { useAppStorage() } else { mode = nil }
+            if !noteIds(in: Self.appDir).isEmpty { useAppStorage() } else { mode = nil }
         }
     }
 
@@ -240,21 +240,14 @@ final class NoteStore: ObservableObject {
 
     // MARK: reading
 
-    private func noteFiles(in d: URL) -> [URL] {
-        let urls = (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? []
-        // A note in iCloud Drive that isn't on this phone yet shows as `.Name.md.icloud`: fetch it.
-        for u in urls where u.lastPathComponent.hasPrefix(".") && u.lastPathComponent.hasSuffix(".md.icloud") {
-            let real = u.deletingLastPathComponent().appendingPathComponent(String(u.lastPathComponent.dropFirst().dropLast(".icloud".count)))
-            try? fm.startDownloadingUbiquitousItem(at: real)
-        }
-        return urls.filter { $0.pathExtension == "md" && !$0.lastPathComponent.hasPrefix(".") }
-    }
+    private func noteIds(in d: URL) -> [String] { (try? Folders.notes(in: d)) ?? [] }
 
-    private func load(_ url: URL) -> Note? {
+    private func load(_ id: String, in d: URL) -> Note? {
+        let url = d.appendingPathComponent(id)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let p = NoteFormat.parse(text)
         let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
-        return Note(id: url.lastPathComponent, title: NoteFormat.titleOf(p.body, fallback: url.lastPathComponent), body: p.body,
+        return Note(id: id, title: NoteFormat.titleOf(p.body, fallback: Folders.fileOf(id)), body: p.body,
                     color: NoteFormat.colorOf(p.fm), updated: NoteFormat.fmGet(p.fm, "updated") ?? "", modified: mod,
                     pinned: NoteFormat.isPinned(p.fm))
     }
@@ -264,7 +257,7 @@ final class NoteStore: ObservableObject {
     func reload() {
         guard mode != nil else { notes = []; trash = []; return }
         let pos = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let all = noteFiles(in: dir).compactMap(load)
+        let all = noteIds(in: dir).compactMap { load($0, in: dir) }
         notes = all.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
             switch (pos[a.id], pos[b.id]) {
@@ -274,16 +267,13 @@ final class NoteStore: ObservableObject {
             default: return a.modified > b.modified
             }
         }
-        trash = noteFiles(in: trashDir).compactMap(load).sorted { $0.modified > $1.modified }
+        trash = noteIds(in: trashDir).compactMap { load($0, in: trashDir) }.sorted { $0.modified > $1.modified }
     }
 
-    func note(_ id: String) -> Note? { load(dir.appendingPathComponent(id)) }
-
-    private func names(_ d: URL) -> Set<String> {
-        Set(((try? fm.contentsOfDirectory(atPath: d.path)) ?? []))
-    }
+    func note(_ id: String) -> Note? { load(id, in: dir) }
 
     private func write(_ url: URL, _ text: String) throws {
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url, options: .atomic)
     }
 
@@ -300,12 +290,12 @@ final class NoteStore: ObservableObject {
 
     // MARK: editing
 
-    /// Creates a note named after its first line. Returns its id.
+    /// Creates a note named after its first line, in `folder` (empty: the top). Returns its id.
     @discardableResult
-    func create(color: String, body: String) -> String {
+    func create(color: String, body: String, folder: String = "") -> String {
         let id: String = locked {
             let title = NoteFormat.safeName(NoteFormat.titleOf(body, fallback: ""))
-            let id = NoteFormat.uniqueName(names(dir), title.isEmpty ? NoteFormat.fallbackBaseName() : title)
+            let id = Folders.freePath(in: dir, folder: folder, base: title.isEmpty ? NoteFormat.fallbackBaseName() : title)
             try? write(dir.appendingPathComponent(id), NoteFormat.compose(NoteFormat.newNote(color: color, body: body)))
             return id
         }
@@ -333,10 +323,10 @@ final class NoteStore: ObservableObject {
                 try? write(url, NoteFormat.compose(p))
                 touched = true
             }
-            if finalize && id.hasPrefix(NoteFormat.placeholder) {
+            if finalize && Folders.fileOf(id).hasPrefix(NoteFormat.placeholder) {
                 let title = NoteFormat.safeName(NoteFormat.titleOf(p.body, fallback: ""))
                 if !title.isEmpty {
-                    let n = NoteFormat.uniqueName(names(dir), title)
+                    let n = Folders.freePath(in: dir, folder: Folders.folderOf(id), base: title)
                     if (try? fm.moveItem(at: url, to: dir.appendingPathComponent(n))) != nil {
                         renamed(id, n)
                         touched = true
@@ -380,17 +370,14 @@ final class NoteStore: ObservableObject {
             let url = dir.appendingPathComponent(id)
             guard fm.fileExists(atPath: url.path) else { return nil }
             forget(id)
-            if discardIfEmpty, let n = load(url), NoteFormat.isEffectivelyEmpty(n.body) {
+            if discardIfEmpty, let n = load(id, in: dir), NoteFormat.isEffectivelyEmpty(n.body) {
                 try? fm.removeItem(at: url)
                 return nil
             }
-            try? fm.createDirectory(at: trashDir, withIntermediateDirectories: true)
-            let to = NoteFormat.uniqueName(names(trashDir), NoteFormat.stem(id))
-            try? fm.moveItem(at: url, to: trashDir.appendingPathComponent(to))
-            return to
+            return try? Folders.trash(id, in: dir)
         }
         changed()
-        if let out { lastTrashed = Trashed(trashName: out, title: load(trashDir.appendingPathComponent(out))?.title ?? NoteFormat.stem(id)) }
+        if let out { lastTrashed = Trashed(trashName: out, title: load(out, in: trashDir)?.title ?? NoteFormat.stem(Folders.fileOf(id))) }
         return out
     }
 
@@ -406,21 +393,28 @@ final class NoteStore: ObservableObject {
     @discardableResult
     func restore(_ id: String) -> String {
         let nid: String = locked {
-            let n = NoteFormat.uniqueName(names(dir), NoteFormat.stem(id))
-            try? fm.moveItem(at: trashDir.appendingPathComponent(id), to: dir.appendingPathComponent(n))
+            // Back into the folder it was in.
+            let n = Folders.freePath(in: dir, folder: Folders.folderOf(id), base: NoteFormat.stem(Folders.fileOf(id)))
+            try? Folders.move(trashDir.appendingPathComponent(id), dir.appendingPathComponent(n))
+            Folders.removeEmpty(in: trashDir, around: id)
             return n
         }
         changed()
         return nid
     }
 
+    private func removeTrashed(_ id: String) {
+        try? fm.removeItem(at: trashDir.appendingPathComponent(id))
+        Folders.removeEmpty(in: trashDir, around: id)
+    }
+
     func deleteForever(_ id: String) {
-        locked { try? fm.removeItem(at: trashDir.appendingPathComponent(id)) }
+        locked { removeTrashed(id) }
         reload()
     }
 
     func emptyTrash() {
-        locked { for u in noteFiles(in: trashDir) { try? fm.removeItem(at: u) } }
+        locked { noteIds(in: trashDir).forEach(removeTrashed) }
         reload()
     }
 
@@ -428,9 +422,10 @@ final class NoteStore: ObservableObject {
     func purgeOldTrash() {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         locked {
-            for u in noteFiles(in: trashDir) {
+            for id in noteIds(in: trashDir) {
+                let u = trashDir.appendingPathComponent(id)
                 let mod = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-                if mod < cutoff { try? fm.removeItem(at: u) }
+                if mod < cutoff { removeTrashed(id) }
             }
         }
         reload()

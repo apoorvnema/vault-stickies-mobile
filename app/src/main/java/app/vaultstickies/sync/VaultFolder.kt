@@ -18,5 +18,7 @@ class VaultFolder(private val vault: Vault) : NoteFolder {
     override fun read(name: String): ByteArray = guard { vault.syncRead(name) }
     override fun write(name: String, data: ByteArray): LocalFile = guard { vault.syncWrite(name, data).ffi() }
     override fun trash(name: String) = guard { vault.syncTrash(name) }
+    override fun remove(name: String) = guard { vault.syncRemove(name) }
+    override fun subfolders(): Boolean = vault.syncSubfolders()
     override fun stat(name: String): LocalFile? = runCatching { vault.syncStat(name)?.ffi() }.getOrNull()
 }

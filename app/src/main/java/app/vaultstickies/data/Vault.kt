@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 data class Note(
-    /** The file name, e.g. `Groceries.md` (same id the desktop app uses). */
+    /** The path in the notes folder, e.g. `Groceries.md` or `Project A/Plan.md` (same id the desktop app uses). */
     val id: String,
     val title: String,
     val body: String,
@@ -123,11 +123,78 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     // ------------------------------------------------------------ helpers
 
-    private fun notes(s: Store, dir: String) = s.children(dir).filter { !it.isDir && it.name.endsWith(".md") && !it.name.startsWith(".") }
+    /** The folders notes may be in. A notes folder that is itself a vault only uses its top level. */
+    private fun isVaultRoot(s: Store) = s.children(s.root).any { it.isDir && it.name == ".obsidian" }
 
-    private fun find(s: Store, dir: String, name: String) = s.children(dir).firstOrNull { it.name == name && !it.isDir }
+    /**
+     * The notes in [dir] and its folders, each named by its path there. Hidden
+     * folders are left out. Fails when a folder can't be read, so that its
+     * notes aren't taken for deleted ones.
+     */
+    private fun notes(s: Store, dir: String): List<Store.Entry> {
+        val out = mutableListOf<Store.Entry>()
+        fun walk(ref: String, prefix: String, depth: Int, deep: Boolean) {
+            val kids = s.children(ref)
+            val inside = deep && !(depth == 1 && kids.any { it.isDir && it.name == ".obsidian" })
+            for (e in kids) {
+                if (e.name.startsWith(".")) continue
+                if (!e.isDir) { if (e.name.endsWith(".md")) out += e.copy(name = prefix + e.name) }
+                else if (inside && depth < Folders.MAX_DEPTH) walk(e.ref, "$prefix${e.name}/", depth + 1, true)
+            }
+        }
+        walk(dir, "", 1, true)
+        return out
+    }
 
-    private fun names(s: Store, dir: String) = s.children(dir).map { it.name }.toSet()
+    /** The folder at [path] inside [dir] (which it is itself when empty), made when missing and [create]; or null. */
+    private fun folder(s: Store, dir: String, path: String, create: Boolean = false): String? {
+        var ref = dir
+        for (name in path.split('/')) {
+            if (name.isEmpty()) continue
+            ref = s.children(ref).firstOrNull { it.isDir && it.name == name }?.ref
+                ?: if (create) s.createDir(ref, name) else return null
+        }
+        return ref
+    }
+
+    /** The file at [path] inside [dir]. */
+    private fun find(s: Store, dir: String, path: String): Store.Entry? {
+        val parent = folder(s, dir, Folders.folderOf(path)) ?: return null
+        val name = Folders.fileOf(path)
+        return s.children(parent).firstOrNull { it.name == name && !it.isDir }
+    }
+
+    /** Creates an empty file at [path] inside [dir], with the folders it is in. */
+    private fun createFile(s: Store, dir: String, path: String): String =
+        s.createFile(folder(s, dir, Folders.folderOf(path), create = true)!!, Folders.fileOf(path))
+
+    /** A free path in [folder] of [dir] for a note called [base]. */
+    private fun freePath(s: Store, dir: String, folder: String, base: String): String {
+        val taken = folder(s, dir, folder)?.let { s.children(it).map { e -> e.name }.toSet() }.orEmpty()
+        return Folders.join(folder, NoteFormat.uniqueName(taken, base))
+    }
+
+    /** Removes [path]'s folder, and the ones around it, when nothing is left in them. */
+    private fun removeEmptyFolders(s: Store, dir: String, path: String) {
+        var at = Folders.folderOf(path)
+        while (at.isNotEmpty()) {
+            val ref = folder(s, dir, at) ?: return
+            // A document provider deletes a folder with everything in it: look first.
+            if (s.children(ref).isNotEmpty()) return
+            s.delete(ref)
+            at = Folders.folderOf(at)
+        }
+    }
+
+    /** Moves a note's file to the trash, which keeps the note's folder. Returns its path there. */
+    private fun toTrash(s: Store, id: String, e: Store.Entry): String {
+        val trash = trashDir(s, create = true) ?: error("Could not create .trash")
+        val to = freePath(s, trash, Folders.folderOf(id), NoteFormat.stem(Folders.fileOf(id)))
+        // Copy, then delete: the new file's time records when it was trashed.
+        s.writeBytes(createFile(s, trash, to), s.readBytes(e.ref))
+        s.delete(e.ref)
+        return to
+    }
 
     private fun trashDir(s: Store, create: Boolean): String? {
         s.children(s.root).firstOrNull { it.isDir && it.name == TRASH }?.let { return it.ref }
@@ -138,7 +205,7 @@ class Vault private constructor(private val context: Context?, private val fixed
         val p = NoteFormat.parse(s.read(e.ref))
         Note(
             id = e.name,
-            title = NoteFormat.titleOf(p.body, e.name),
+            title = NoteFormat.titleOf(p.body, Folders.fileOf(e.name)),
             body = p.body,
             color = NoteFormat.colorOf(p.fm),
             updated = NoteFormat.fmGet(p.fm, "updated").orEmpty(),
@@ -160,42 +227,48 @@ class Vault private constructor(private val context: Context?, private val fixed
     // Blocking calls made from the sync thread, one write at a time with the
     // app's own edits. They don't report a local change: the sync made them.
 
-    /** One file in the notes folder, as the sync engine sees it. */
+    /** One note as the sync engine sees it; [name] is its path in the notes folder. */
     data class SyncFile(val name: String, val size: Long, val mtime: Long)
 
     private fun <R> locked(block: (Store) -> R): R = runBlocking { writeLock.withLock { block(store()) } }
 
-    private fun Store.Entry.toSync() = SyncFile(name, size, modified)
+    private fun Store.Entry.toSync(path: String) = SyncFile(path, size, modified)
 
-    /** Top-level files (the engine keeps only notes). */
     /**
      * Notes only, like the desktop's list: hidden files (the board order, the
      * flags for taking turns with Obsidian) stay on this device. A flag that
      * changes on every sync would otherwise be uploaded every time and wake
      * the paired computer into another sync, forever.
      */
-    fun syncList(): List<SyncFile> = store().let { s -> notes(s, s.root).map { it.toSync() } }
+    fun syncList(): List<SyncFile> = store().let { s -> notes(s, s.root).map { it.toSync(it.name) } }
 
-    fun syncStat(name: String): SyncFile? = store().let { s -> find(s, s.root, name)?.toSync() }
+    /** False for a whole vault: its folders are not projects. */
+    fun syncSubfolders(): Boolean = !isVaultRoot(store())
+
+    fun syncStat(name: String): SyncFile? = store().let { s -> find(s, s.root, name)?.toSync(name) }
 
     fun syncRead(name: String): ByteArray = store().let { s ->
         s.readBytes((find(s, s.root, name) ?: error("$name is gone")).ref)
     }
 
     fun syncWrite(name: String, data: ByteArray): SyncFile = locked { s ->
-        val ref = find(s, s.root, name)?.ref ?: s.createFile(s.root, name)
+        val ref = find(s, s.root, name)?.ref ?: createFile(s, s.root, name)
         s.writeBytes(ref, data)
-        (find(s, s.root, name) ?: error("Could not write $name")).toSync()
+        (find(s, s.root, name) ?: error("Could not write $name")).toSync(name)
     }
 
     /** Moves a note deleted on another device to `.trash`, as deleting it here does. */
     fun syncTrash(name: String): Unit = locked { s ->
         val e = find(s, s.root, name) ?: return@locked
         forget(name)
-        val trash = trashDir(s, create = true) ?: error("Could not create .trash")
-        val to = NoteFormat.uniqueName(names(s, trash), NoteFormat.stem(name))
-        s.writeBytes(s.createFile(trash, to), s.readBytes(e.ref))
-        s.delete(e.ref)
+        toTrash(s, name, e)
+        removeEmptyFolders(s, s.root, name)
+    }
+
+    /** Removes a note that another device moved: it is already at its new place. */
+    fun syncRemove(name: String): Unit = locked { s ->
+        s.delete((find(s, s.root, name) ?: return@locked).ref)
+        removeEmptyFolders(s, s.root, name)
     }
 
     /**
@@ -246,7 +319,7 @@ class Vault private constructor(private val context: Context?, private val fixed
     private var memOrder: List<String> = emptyList()
 
     /**
-     * The board's manual card order (file names), kept on this device like the
+     * The board's manual card order (note ids), kept on this device like the
      * desktop app keeps it in its settings: it is not written into the notes.
      */
     var order: List<String>
@@ -283,12 +356,12 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     suspend fun read(id: String): Note? = io { s -> find(s, s.root, id)?.let { toNote(s, it) } }
 
-    /** Creates a note named after its first line. Returns its id. */
-    suspend fun create(color: String, body: String): String = write { s ->
+    /** Creates a note named after its first line, in [folder] (empty: the top). Returns its id. */
+    suspend fun create(color: String, body: String, folder: String = ""): String = write { s ->
         val title = NoteFormat.safeName(NoteFormat.titleOf(body, ""))
         val base = title.ifEmpty { NoteFormat.fallbackBaseName() }
-        val id = NoteFormat.uniqueName(names(s, s.root), base)
-        s.write(s.createFile(s.root, id), NoteFormat.compose(NoteFormat.newNote(color, body)))
+        val id = freePath(s, s.root, folder, base)
+        s.write(createFile(s, s.root, id), NoteFormat.compose(NoteFormat.newNote(color, body)))
         id
     }
 
@@ -326,7 +399,7 @@ class Vault private constructor(private val context: Context?, private val fixed
      */
     suspend fun saveFrom(base: Base?, id: String, text: String, chosen: String?, finalize: Boolean = false): Saved = write { s ->
         val e = find(s, s.root, id)
-        val ref = e?.ref ?: s.createFile(s.root, id)
+        val ref = e?.ref ?: createFile(s, s.root, id)
         val p = if (e != null) NoteFormat.parse(if (base != null) readSettled(s, ref) else s.read(ref)) else NoteFormat.Parsed(mutableListOf(), "", "")
         var body = text
         var copy: String? = null
@@ -334,8 +407,8 @@ class Vault private constructor(private val context: Context?, private val fixed
             val merged = runCatching { mergeBody(NoteFormat.tidy(base.body), NoteFormat.tidy(text), NoteFormat.tidy(p.body)) }.getOrNull()
             if (merged != null) body = merged.trimEnd() else {
                 val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm"))
-                val name = NoteFormat.uniqueName(names(s, s.root), "${NoteFormat.stem(id)} (conflict $stamp)")
-                s.write(s.createFile(s.root, name), NoteFormat.compose(p))
+                val name = freePath(s, s.root, Folders.folderOf(id), "${NoteFormat.stem(Folders.fileOf(id))} (conflict $stamp)")
+                s.write(createFile(s, s.root, name), NoteFormat.compose(p))
                 copy = name
             }
         }
@@ -348,11 +421,11 @@ class Vault private constructor(private val context: Context?, private val fixed
             NoteFormat.applySave(p, body, color)
             s.write(ref, NoteFormat.compose(p))
         }
-        if (finalize && id.startsWith(NoteFormat.PLACEHOLDER)) {
+        if (finalize && Folders.fileOf(id).startsWith(NoteFormat.PLACEHOLDER)) {
             val title = NoteFormat.safeName(NoteFormat.titleOf(p.body, ""))
             if (title.isNotEmpty()) {
-                val nid = NoteFormat.uniqueName(names(s, s.root), title)
-                if (s.rename(ref, nid)) { renamed(id, nid); return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy) }
+                val nid = freePath(s, s.root, Folders.folderOf(id), title)
+                if (s.rename(ref, Folders.fileOf(nid))) { renamed(id, nid); return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy) }
             }
         }
         Saved(id, body, NoteFormat.colorOf(p.fm), copy)
@@ -396,12 +469,7 @@ class Vault private constructor(private val context: Context?, private val fixed
             s.delete(e.ref)
             return@write null
         }
-        val trash = trashDir(s, create = true) ?: error("Could not create .trash")
-        val name = NoteFormat.uniqueName(names(s, trash), NoteFormat.stem(id))
-        // Copy, then delete: the new file's time records when it was trashed.
-        s.write(s.createFile(trash, name), text)
-        s.delete(e.ref)
-        name
+        toTrash(s, id, e)
     }
 
     /** Saves a note's color only (the board's palette). */
@@ -445,26 +513,28 @@ class Vault private constructor(private val context: Context?, private val fixed
     suspend fun restore(id: String): String = write { s ->
         val trash = trashDir(s, create = false) ?: error("No trash")
         val e = find(s, trash, id) ?: error("Not in trash")
-        val nid = NoteFormat.uniqueName(names(s, s.root), NoteFormat.stem(id))
-        s.write(s.createFile(s.root, nid), s.read(e.ref))
+        // Back into the folder it was in.
+        val nid = freePath(s, s.root, Folders.folderOf(id), NoteFormat.stem(Folders.fileOf(id)))
+        s.write(createFile(s, s.root, nid), s.read(e.ref))
         s.delete(e.ref)
+        removeEmptyFolders(s, trash, id)
         nid
     }
 
     suspend fun deleteForever(id: String) = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
-        find(s, trash, id)?.let { s.delete(it.ref) }
+        find(s, trash, id)?.let { s.delete(it.ref); removeEmptyFolders(s, trash, id) }
     }
 
     suspend fun emptyTrash() = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
-        notes(s, trash).forEach { s.delete(it.ref) }
+        notes(s, trash).forEach { s.delete(it.ref); removeEmptyFolders(s, trash, it.name) }
     }
 
     /** Removes notes that have been in the trash for over 30 days. */
     suspend fun purgeOldTrash() = write { s ->
         val trash = trashDir(s, create = false) ?: return@write
         val cutoff = System.currentTimeMillis() - TRASH_DAYS * 86_400_000L
-        notes(s, trash).filter { it.modified in 1 until cutoff }.forEach { runCatching { s.delete(it.ref) } }
+        notes(s, trash).filter { it.modified in 1 until cutoff }.forEach { runCatching { s.delete(it.ref); removeEmptyFolders(s, trash, it.name) } }
     }
 }

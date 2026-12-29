@@ -74,6 +74,36 @@ final class NoteStoreTests: XCTestCase {
         try f.trash(name: "From sync.md")
         XCTAssertNil(f.stat(name: "From sync.md"))
     }
+
+    func testNotesInFolders() throws {
+        let f = FileFolder(dir)
+        XCTAssertTrue(f.subfolders())
+        XCTAssertEqual(try f.write(name: "A/B/Deep.md", data: Data("Deep".utf8)).name, "A/B/Deep.md")
+        let id = store.create(color: "blue", body: "Plan", folder: "A")
+        XCTAssertEqual(id, "A/Plan.md")
+        XCTAssertEqual(Set(store.notes.map(\.id)), ["A/B/Deep.md", "A/Plan.md"])
+        XCTAssertEqual(Set(try f.list().map(\.name)), ["A/B/Deep.md", "A/Plan.md"])
+
+        // The trash keeps the folder, and a restored note goes back into it.
+        XCTAssertEqual(store.delete(id), "A/Plan.md")
+        XCTAssertEqual(store.trash.map(\.id), ["A/Plan.md"])
+        XCTAssertEqual(store.restore("A/Plan.md"), "A/Plan.md")
+
+        // Folders the sync leaves empty go away; a moved note leaves no copy in the trash.
+        try f.remove(name: "A/B/Deep.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("A/B").path))
+        XCTAssertTrue(store.trash.isEmpty)
+    }
+
+    func testAWholeVaultKeepsItsFoldersToItself() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir.appendingPathComponent("Other"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: dir.appendingPathComponent("Other/Private.md"))
+        let f = FileFolder(dir)
+        XCTAssertFalse(f.subfolders())
+        XCTAssertTrue(try f.list().isEmpty)
+    }
 }
 
 /// The Rust engine is linked and answers.

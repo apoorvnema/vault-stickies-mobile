@@ -13,6 +13,7 @@ interface Store {
 
     /** The notes folder. */
     val root: String
+    /** What is in a folder. Fails when it can't be read, rather than showing it as empty. */
     fun children(dir: String): List<Entry>
     fun read(ref: String): String
     fun write(ref: String, text: String)
@@ -22,7 +23,7 @@ interface Store {
     fun createFile(dir: String, name: String): String
     fun createDir(dir: String, name: String): String
     fun delete(ref: String)
-    /** Renames in place; returns false if the store can't. */
+    /** Renames a file or folder in place; returns false if the store can't. */
     fun rename(ref: String, newName: String): Boolean
 }
 
@@ -33,7 +34,7 @@ class FileStore(dir: File) : Store {
     init { dir.mkdirs() }
 
     override fun children(dir: String): List<Store.Entry> =
-        File(dir).listFiles().orEmpty().map { Store.Entry(it.absolutePath, it.name, it.isDirectory, it.lastModified(), it.length()) }
+        (File(dir).listFiles() ?: if (File(dir).exists()) error("Could not read $dir") else emptyArray()).map { Store.Entry(it.absolutePath, it.name, it.isDirectory, it.lastModified(), it.length()) }
 
     override fun read(ref: String) = File(ref).readText(Charsets.UTF_8)
 
@@ -74,7 +75,7 @@ class SafStore(private val resolver: ContentResolver, private val tree: Uri, ove
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir)
         val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE)
         val out = mutableListOf<Store.Entry>()
-        resolver.query(uri, cols, null, null, null)?.use { c ->
+        (resolver.query(uri, cols, null, null, null) ?: error("Could not read the notes folder")).use { c ->
             while (c.moveToNext()) {
                 out += Store.Entry(
                     c.getString(0), c.getString(1) ?: "", c.getString(2) == Document.MIME_TYPE_DIR,
