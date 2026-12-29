@@ -230,13 +230,13 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
         /** Picks up changes made elsewhere (the app, Obsidian sync) when nothing is unsaved here. */
         private fun reloadIfClean() {
             val nid = id ?: return
-            if (!loaded || (body() to color) != saved) return
+            if (!loaded || state.dragging != null || (body() to color) != saved) return
             val before = saved
             saves.launch {
                 // Not while a save is on its way: that would read the old text.
                 val n = saveLock.withLock { runCatching { vault.read(nid) }.getOrNull() } ?: return@launch
                 // Only if nothing changed here meanwhile (typing, a color picked).
-                if ((body() to color) != before || saved != before) return@launch
+                if (state.dragging != null || (body() to color) != before || saved != before) return@launch
                 pinned = n.pinned
                 show(n.body, n.color)
             }

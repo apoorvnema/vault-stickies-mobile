@@ -66,10 +66,18 @@ class EditorTest {
         st.load("List\n- [ ] a\n  - note\n- [ ] b\n- [ ] c\n\nAfter")
         val a = st.lines[1].key
         st.toggleChecked(1)
-        assertEquals("List\n- [ ] b\n- [ ] c\n- [x] a\n  - note\n\nAfter", st.body())
+        // Only shown there: the file keeps its order.
+        assertEquals("List\n- [x] a\n  - note\n- [ ] b\n- [ ] c\n\nAfter", st.body())
         assertEquals(3, st.index(a)) // the same line, so the cursor stays with it
-        st.toggleChecked(3)
-        assertEquals("List\n- [ ] b\n- [ ] c\n- [ ] a\n  - note\n\nAfter", st.body())
+        // Unticked, it is back in its place, also after closing the note.
+        val again = EditorState()
+        again.load(st.body())
+        assertEquals("a", again.lines[3].text)
+        for (s in listOf(st, again)) {
+            s.toggleChecked(3)
+            assertEquals(listOf("List", "a", "note", "b", "c", "", "After"), s.lines.map { it.text })
+            assertEquals("List\n- [ ] a\n  - note\n- [ ] b\n- [ ] c\n\nAfter", s.body())
+        }
     }
 
     @Test
@@ -80,7 +88,72 @@ class EditorTest {
         assertEquals("b", st.lines[0].text)
         assertEquals(body, st.body()) // unedited: nothing to save
         type(st, 0, "bb")
-        assertEquals("- [ ] bb\n- [x] a", st.body())
+        assertEquals("- [x] a\n- [ ] bb", st.body())
+    }
+
+    @Test
+    fun typingWithTickedItemsShownLast() {
+        val st = EditorState()
+        st.load("- [ ] a\n- [x] b\n- [ ] c")
+        st.onChange(0, TextFieldValue("a\n", TextRange(2)))
+        type(st, 1, "a2")
+        assertEquals("- [ ] a\n- [ ] a2\n- [x] b\n- [ ] c", st.body())
+        // Enter on a ticked item starts a new one, still to do.
+        st.onChange(3, TextFieldValue("b\n", TextRange(2)))
+        assertEquals(listOf("a", "a2", "c", "", "b"), st.lines.map { it.text })
+        assertEquals("", st.lines[st.index(st.pendingFocus)].text)
+    }
+
+    @Test
+    fun numberedListsNumberThemselves() {
+        val st = EditorState()
+        st.load("")
+        type(st, 0, "1. ")
+        assertEquals(Kind.NUMBER, st.lines[0].kind)
+        type(st, 0, "one")
+        st.onChange(0, TextFieldValue("one\n", TextRange(4)))
+        type(st, 1, "three")
+        st.onChange(0, TextFieldValue("one\n", TextRange(4)))
+        type(st, 1, "two")
+        assertEquals("1. one\n2. two\n3. three", st.body())
+        st.focused = st.lines[1].key
+        st.indent(1)
+        assertEquals("1. one\n    1. two\n2. three", st.body())
+        st.indent(-1)
+        st.backspaceAtStart(0)
+        assertEquals("one\n1. two\n2. three", st.body())
+        st.toggleKind(Kind.NUMBER)
+        assertEquals("one\ntwo\n1. three", st.body())
+    }
+
+    @Test
+    fun openingANoteDoesNotRenumberItsFile() {
+        val st = EditorState()
+        st.load("5. a\n5. b\n5. c")
+        assertEquals(listOf(5, 6, 7), st.lines.map { it.number })
+        assertEquals("5. a\n5. b\n5. c", st.body())
+        st.step(2, -1)
+        assertEquals("5. a\n6. c\n7. b", st.body())
+        st.step(1, -1)
+        assertEquals("5. c\n6. a\n7. b", st.body())
+    }
+
+    @Test
+    fun rowsMoveWithTheirSubItems() {
+        val st = EditorState()
+        st.load("- [ ] a\n  - [ ] a1\n- [ ] b\n- [x] c\n- [ ] d\n")
+        val a = st.lines[0].key
+        st.dragging = a
+        assertEquals(setOf(a, st.lines[1].key), st.held())
+        st.dragging = null
+        st.move(0, st.dropPlace(a, st.lines.size, 0f)!!) // below everything: still above the ticked one
+        assertEquals(listOf("b", "d", "a", "a1", "c"), st.lines.map { it.text }.take(5))
+        assertEquals("- [ ] b\n- [x] c\n- [ ] d\n- [ ] a\n  - [ ] a1", st.body())
+        // Held further right, a row becomes a sub-item.
+        val d = st.lines[1].key
+        st.move(1, st.dropPlace(d, 1, 2f)!!)
+        assertEquals("- [ ] b\n  - [ ] d\n- [x] c\n- [ ] a\n  - [ ] a1", st.body())
+        assertFalse(st.movable(st.lines.first { it.checked }))
     }
 
     @Test
@@ -148,7 +221,7 @@ class EditorTest {
         assertEquals("- [ ] **word**", st.body())
         st.toggleMark("**")
         assertEquals("- [ ] word", st.body())
-        st.indent(2)
+        st.indent(1)
         assertEquals("  - [ ] word", st.body())
     }
 

@@ -184,8 +184,8 @@ fun MdLineView(line: MdLine, p: Paper, compact: Boolean, onText: () -> Unit, onT
             Text("•", color = p.ink, fontSize = size, modifier = Modifier.padding(end = 8.dp))
             Text(inlineMd(line.text, p.ink), color = p.ink, fontSize = size, lineHeight = lh)
         }
-        is MdLine.Numbered -> Row {
-            Text("${line.number}.", color = p.ink, fontSize = size, modifier = Modifier.padding(end = 6.dp))
+        is MdLine.Numbered -> Row(Modifier.padding(start = (line.indent * 6).dp)) {
+            Text("${line.number}${line.delim}", color = p.ink, fontSize = size, modifier = Modifier.padding(end = 6.dp))
             Text(inlineMd(line.text, p.ink), color = p.ink, fontSize = size, lineHeight = lh)
         }
         is MdLine.Heading -> Text(

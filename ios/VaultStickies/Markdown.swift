@@ -5,7 +5,7 @@ import SwiftUI
 enum MdLine: Equatable {
     case task(index: Int, indent: Int, done: Bool, text: String)
     case bullet(index: Int, indent: Int, text: String)
-    case numbered(index: Int, number: String, text: String)
+    case numbered(index: Int, indent: Int, number: String, text: String)
     case heading(index: Int, level: Int, text: String)
     case link(index: Int, title: String, url: String)
     case rule(index: Int)
@@ -17,7 +17,7 @@ enum MdLine: Equatable {
     /// The line's number in the note body.
     var index: Int {
         switch self {
-        case let .task(i, _, _, _), let .bullet(i, _, _), let .numbered(i, _, _), let .heading(i, _, _), let .link(i, _, _): return i
+        case let .task(i, _, _, _), let .numbered(i, _, _, _), let .bullet(i, _, _), let .heading(i, _, _), let .link(i, _, _): return i
         case let .rule(i), let .blank(i), let .text(i, _): return i
         }
     }
@@ -46,24 +46,26 @@ enum MdLine: Equatable {
 
     private static func nestedIndent(_ l: MdLine) -> Int? {
         switch l {
-        case let .task(_, indent, _, _), let .bullet(_, indent, _): return indent
+        case let .task(_, indent, _, _), let .bullet(_, indent, _), let .numbered(_, indent, _, _): return indent
         default: return nil
         }
     }
 
     static let taskLine = try! NSRegularExpression(pattern: #"^(\s*)([-*+]) \[( |x|X)\] ?(.*)$"#)
     static let bulletLine = try! NSRegularExpression(pattern: #"^(\s*)([-*+]) (.*)$"#)
-    static let numberedLine = try! NSRegularExpression(pattern: #"^\s*(\d+)[.)] (.*)$"#)
+    static let numberedLine = try! NSRegularExpression(pattern: #"^(\s*)(\d{1,9})([.)]) (.*)$"#)
     static let headingLine = try! NSRegularExpression(pattern: #"^(#{1,6}) (.*)$"#)
     static let ruleLine = try! NSRegularExpression(pattern: #"^\s*(---|\*\*\*|___)\s*$"#)
     static let linkLine = try! NSRegularExpression(pattern: #"^\s*(?:\[([^\]]+)]\((https?://[^)\s]+)\)|<?(https?://[^\s>]+)>?)\s*$"#)
 
     /// Splits a body into lines, the way the desktop and Android render it.
     static func parse(_ body: String) -> [MdLine] {
-        body.components(separatedBy: "\n").enumerated().map { i, ln in
+        let lines = body.components(separatedBy: "\n")
+        let numbers = MdEdit.numbers(lines)
+        return lines.enumerated().map { i, ln in
             if let g = groups(taskLine, ln) { return .task(index: i, indent: g[1].count, done: g[3] != " ", text: g[4]) }
             if let g = groups(bulletLine, ln) { return .bullet(index: i, indent: g[1].count, text: g[3]) }
-            if let g = groups(numberedLine, ln) { return .numbered(index: i, number: g[1], text: g[2]) }
+            if let g = groups(numberedLine, ln) { return .numbered(index: i, indent: g[1].count, number: String(numbers[i] ?? 1) + g[3], text: g[4]) }
             if let g = groups(linkLine, ln) { return .link(index: i, title: g[1], url: g[2].isEmpty ? g[3] : g[2]) }
             if let g = groups(headingLine, ln) { return .heading(index: i, level: g[1].count, text: g[2]) }
             if groups(ruleLine, ln) != nil { return .rule(index: i) }
@@ -183,12 +185,13 @@ struct MdLineView: View {
             }
             .font(.system(size: size)).foregroundStyle(paper.ink)
             .padding(.leading, CGFloat(indent) * 6)
-        case let .numbered(_, number, text):
+        case let .numbered(_, indent, number, text):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(number).")
+                Text(number)
                 Text(InlineMd.attributed(text, ink: paper.ink))
             }
             .font(.system(size: size)).foregroundStyle(paper.ink)
+            .padding(.leading, CGFloat(indent) * 6)
         case let .heading(_, level, text):
             Text(InlineMd.attributed(text, ink: paper.ink))
                 .font(.system(size: level == 1 ? (compact ? 17 : 22) : level == 2 ? (compact ? 16 : 19) : size, weight: .bold))

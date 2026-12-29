@@ -144,8 +144,11 @@ dependencies {
     // The Kotlin bindings call the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.14.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest") // the empty screen the UI tests draw on
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("net.java.dev.jna:jna:5.14.0") // desktop natives for the JVM tests
 }

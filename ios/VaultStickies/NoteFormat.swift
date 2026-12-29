@@ -159,7 +159,7 @@ enum NoteFormat {
 
     /// True when a body has no text besides empty list or checkbox markers.
     static func isEffectivelyEmpty(_ body: String) -> Bool {
-        let stripped = body.replacingOccurrences(of: #"(?m)^\s*[-*+] (\[[ xX]\] ?)?"#, with: "", options: .regularExpression)
+        let stripped = body.replacingOccurrences(of: #"(?m)^\s*(?:[-*+] (\[[ xX]\] ?)?|\d{1,9}[.)] )"#, with: "", options: .regularExpression)
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

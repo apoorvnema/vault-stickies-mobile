@@ -33,7 +33,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,7 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vaultstickies.note.NoteFormat
 import app.vaultstickies.ui.FormatBar
-import app.vaultstickies.ui.LineEditor
+import app.vaultstickies.ui.LineList
 import app.vaultstickies.ui.Paper
 import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.delay
@@ -87,19 +86,18 @@ internal fun FloatingSticky(s: StickyService.Sticky) {
         if (menu) Menu(s, p, close = { menu = false })
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
+            val scroll = rememberScrollState()
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(end = 12.dp, top = 6.dp, bottom = 6.dp)) {
                 if (!s.loaded) return@Column
                 val style = TextStyle(fontSize = 15.sp, color = p.ink, lineHeight = 21.sp)
                 if (s.rawMode) {
                     BasicTextField(
                         value = s.raw, onValueChange = { s.raw = it },
                         textStyle = style.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                        cursorBrush = SolidColor(p.ink), modifier = Modifier.fillMaxWidth(),
+                        cursorBrush = SolidColor(p.ink), modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
                     )
                 } else {
-                    s.state.lines.forEach { l ->
-                        key(l.key) { LineEditor(s.state, l, p, style, onSource = { setSource(s, true) }) }
-                    }
+                    LineList(s.state, p, style, scroll, gutter = 22.dp, onSource = { setSource(s, true) })
                     Box(Modifier.fillMaxWidth().height(60.dp).clickable { s.state.focusEnd() })
                 }
             }
