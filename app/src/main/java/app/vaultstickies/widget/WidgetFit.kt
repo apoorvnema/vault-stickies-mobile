@@ -3,9 +3,11 @@ package app.vaultstickies.widget
 import app.vaultstickies.data.Note
 import app.vaultstickies.data.NoteImages
 import app.vaultstickies.note.Images
+import app.vaultstickies.note.Remind
 import app.vaultstickies.ui.MdLine
 import app.vaultstickies.ui.plainMd
 import app.vaultstickies.ui.shownLines
+import java.time.LocalDateTime
 
 /**
  * Keeps a widget small enough to reach the launcher. Android sends a widget
@@ -37,12 +39,17 @@ object WidgetFit {
     const val TILE_LINES = 6
 
     /** A note in the list widget: its first lines, and whether there are more. */
-    data class Tile(val id: String, val color: String, val pinned: Boolean, val lines: List<MdLine>, val more: Boolean)
+    data class Tile(val id: String, val color: String, val pinned: Boolean, val lines: List<MdLine>, val more: Boolean, val reminder: String? = null)
 
     data class Tiles(val tiles: List<Tile>, val hidden: Int)
     data class Lines(val lines: List<MdLine>, val hidden: Int)
 
     fun text(s: String): String = plainMd(s.take(MAX_TEXT * 2)).take(MAX_TEXT)
+
+    private fun time(at: LocalDateTime) = "⏰ " + Remind.label(at, relative = false)
+
+    /** A task's text, with its reminder as on a card. */
+    fun task(s: String): String = Remind.of(s)?.let { text(Remind.strip(s)) + "  " + time(it) } ?: text(s)
 
     private fun textOf(l: MdLine) = when (l) {
         is MdLine.Task -> l.text
@@ -80,9 +87,9 @@ object WidgetFit {
         val images = intArrayOf(0)
         val all = notes.take(MAX_NOTES).map { n ->
             val lines = linesOf(n.body)
-            Tile(n.id, n.color, n.pinned, fewImages(lines.take(TILE_LINES), images), lines.size > TILE_LINES)
+            Tile(n.id, n.color, n.pinned, fewImages(lines.take(TILE_LINES), images), lines.size > TILE_LINES, n.reminder?.let(::time))
         }
-        val n = fitting(all.map { t -> TILE + t.lines.sumOf { cost(it, TILE_TASK, TILE_LINE) } })
+        val n = fitting(all.map { t -> TILE + (if (t.reminder != null) TILE_LINE else 0) + t.lines.sumOf { cost(it, TILE_TASK, TILE_LINE) } })
         return Tiles(all.take(n), notes.size - n)
     }
 

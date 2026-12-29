@@ -249,7 +249,7 @@ fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) 
     val style = TextStyle(color = ink, fontSize = size.sp)
     when (line) {
         is MdLine.Task -> if (line.text.length > WidgetFit.MAX_TASK) {
-            Text((if (line.done) "☑ " else "☐ ") + WidgetFit.text(line.text), style = style, maxLines = 3)
+            Text((if (line.done) "☑ " else "☐ ") + WidgetFit.task(line.text), style = style, maxLines = 3)
         } else Row(
             GlanceModifier.fillMaxWidth().padding(start = (line.indent * 6).dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -262,7 +262,7 @@ fun WidgetLine(noteId: String, line: MdLine, p: WidgetPaper, size: Float = 13f) 
                 colors = CheckboxDefaults.colors(checkedColor = faint, uncheckedColor = faint),
             )
             Text(
-                WidgetFit.text(line.text),
+                WidgetFit.task(line.text),
                 style = TextStyle(
                     color = if (line.done) faint else ink,
                     fontSize = size.sp,

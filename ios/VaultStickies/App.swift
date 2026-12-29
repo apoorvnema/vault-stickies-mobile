@@ -4,7 +4,9 @@ import SwiftUI
 struct VaultStickiesApp: App {
     @StateObject private var store: NoteStore
     @StateObject private var sync: SyncService
-    @StateObject private var router = AppRouter()
+    @StateObject private var router: AppRouter
+    /// Made at launch, so an alert answered while the app isn't running reaches it.
+    private let reminders: Reminders
     @Environment(\.scenePhase) private var phase
 
     /// The one sync service, for the background task.
@@ -15,6 +17,13 @@ struct VaultStickiesApp: App {
         let sync = SyncService(store: store)
         _store = StateObject(wrappedValue: store)
         _sync = StateObject(wrappedValue: sync)
+        let router = AppRouter()
+        _router = StateObject(wrappedValue: router)
+        reminders = Reminders(store: store, sync: sync)
+        reminders.onOpen = { id in
+            router.sheet = nil
+            router.editing = id
+        }
         Self.shared = sync
         SyncService.registerBackground { VaultStickiesApp.shared }
     }

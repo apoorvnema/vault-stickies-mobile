@@ -216,6 +216,7 @@ fun NoteTile(context: Context, n: WidgetFit.Tile) {
         if (n.lines.isEmpty()) Text("Empty note", style = TextStyle(color = p.faint, fontSize = 13.sp))
         n.lines.forEach { WidgetLine(n.id, it, p) }
         if (n.more) Text("…", style = TextStyle(color = p.faint, fontSize = 13.sp))
+        n.reminder?.let { Text(it, style = TextStyle(color = p.faint, fontSize = 13.sp)) }
     }
 }
 

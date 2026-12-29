@@ -13,6 +13,7 @@ import app.vaultstickies.data.SyncStatus
 import app.vaultstickies.update.Release
 import app.vaultstickies.update.Updater
 import app.vaultstickies.data.Vault
+import app.vaultstickies.remind.Reminders
 import app.vaultstickies.sync.CloudSettings
 import app.vaultstickies.sync.CloudSync
 import app.vaultstickies.sync.text
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
 
 sealed interface Screen {
     data object Notes : Screen
@@ -186,6 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 if (!purged) { purged = true; vault.purgeOldTrash(); vault.ensureMarker() }
                 notes = vault.list()
+                Reminders.checkSoon(getApplication())
                 sync = vault.syncStatus()
                 if (screen == Screen.Trash) trash = vault.listTrash()
             }.onFailure { error = "Couldn't read notes: ${it.message}" }
@@ -221,6 +224,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPinned(id: String, pinned: Boolean) = mutate { vault.setPinned(id, pinned) }
 
+    fun setReminder(id: String, at: LocalDateTime?) = mutate { vault.setReminder(id, at) }
+    fun stopReminder(r: Reminders.Reminder) = mutate { Reminders.answer(getApplication(), r) }
+
     /**
      * Saves the board after a drag: the new card order, and the moved note's
      * pin state when it was dropped in the other section.
@@ -251,6 +257,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         var added = false
         /** What the editor's text started from; saves merge with changes made since. */
         @Volatile var base: Vault.Base? = null
+        /** The reminder picked for a new note that has no file yet. */
+        @Volatile var reminder: LocalDateTime? = null
     }
 
     private val saveLock = Mutex()
@@ -266,6 +274,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (NoteFormat.isEffectivelyEmpty(body)) return@withLock
                 val nid = vault.create(color, body)
                 if (pinned) vault.setPinned(nid, true)
+                h.reminder?.let { vault.setReminder(nid, it) }
                 h.id = nid
                 h.base = Vault.Base(body, color)
             } else if (finalize && h.createdHere && NoteFormat.isEffectivelyEmpty(body)) {
@@ -282,6 +291,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setPinned(h: EditorHandle, pinned: Boolean) = mutate { saveLock.withLock { h.id?.let { vault.setPinned(it, pinned) } } }
+
+    fun setReminder(h: EditorHandle, at: LocalDateTime?) = mutate {
+        saveLock.withLock { h.reminder = at; h.id?.let { vault.setReminder(it, at) } }
+    }
 
     fun delete(h: EditorHandle) = mutate {
         saveLock.withLock { h.id?.let { undoTrash = vault.delete(it, discardIfEmpty = h.createdHere) }; h.id = null }

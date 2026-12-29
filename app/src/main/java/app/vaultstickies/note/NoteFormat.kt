@@ -92,6 +92,7 @@ object NoteFormat {
         for (line in body.split("\n")) {
             var t = Images.without(line).trim().trimStart { it in "#->* " }
             for (p in listOf("[ ] ", "[x] ", "[X] ")) t = t.removePrefix(p)
+            t = Remind.strip(t)
             t = t.replace("**", "").replace("~~", "").replace("==", "").trim()
             if (t.isNotEmpty()) return t
         }
@@ -163,6 +164,11 @@ object NoteFormat {
         return p
     }
 
+    fun setReminder(p: Parsed, at: LocalDateTime?): Parsed {
+        if (at != null) fmSet(p.fm, Remind.KEY, Remind.format(at)) else fmRemove(p.fm, Remind.KEY)
+        return p
+    }
+
     private val LIST_MARKER = Regex("""(?m)^\s*[-*+] (\[[ xX]\] ?)?""")
 
     /** True when a body has no text besides empty list or checkbox markers. */
@@ -171,6 +177,8 @@ object NoteFormat {
     private val TASK = Regex("""^(\s*)([-*+]) \[( |x|X)\] ?(.*)$""")
 
     fun isTask(line: String) = TASK.matches(line)
+
+    fun isDone(line: String) = TASK.matchEntire(line)?.groupValues?.get(3).let { it != null && it != " " }
 
     fun taskText(line: String): String? = TASK.matchEntire(line)?.groupValues?.get(4)
 

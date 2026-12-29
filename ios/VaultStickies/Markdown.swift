@@ -155,6 +155,8 @@ struct MdLineView: View {
     var onImage: ((String) -> Void)?
     /// Gets the line of an image to take out of the note.
     var onRemoveImage: ((Int) -> Void)?
+    /// Changes the reminder of the item on this line.
+    var onRemind: ((Int) -> Void)?
 
     private var size: CGFloat { compact ? 14 : 17 }
 
@@ -173,11 +175,20 @@ struct MdLineView: View {
                 .buttonStyle(.plain)
                 .disabled(onToggle == nil)
                 .accessibilityLabel(done ? "Mark not done" : "Mark done")
-                Text(InlineMd.attributed(text, ink: paper.ink))
-                    .strikethrough(done)
-                    .foregroundStyle(done ? paper.faint : paper.ink)
-                    .multilineTextAlignment(.leading)
-                    .accessibilityLabel((done ? "Done: " : "Not done: ") + text)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(InlineMd.attributed(Remind.strip(text), ink: paper.ink))
+                        .strikethrough(done)
+                        .foregroundStyle(done ? paper.faint : paper.ink)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityLabel((done ? "Done: " : "Not done: ") + Remind.strip(text))
+                    if let at = Remind.of(text) {
+                        if let onRemind {
+                            Button { onRemind(i) } label: { ReminderChip(at: at, paper: paper, off: done) }.buttonStyle(.plain)
+                        } else {
+                            ReminderChip(at: at, paper: paper, off: done)
+                        }
+                    }
+                }
                 Spacer(minLength: 0)
             }
             .font(.system(size: size))

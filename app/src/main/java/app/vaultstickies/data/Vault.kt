@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import app.vaultstickies.note.Images
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.note.Remind
 import uniffi.vault_stickies_ffi.mergeBody
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDateTime
 
 data class Note(
     /** The path in the notes folder, e.g. `Groceries.md` or `Project A/Plan.md` (same id the desktop app uses). */
@@ -26,6 +28,8 @@ data class Note(
     val updated: String,
     val modified: Long,
     val pinned: Boolean,
+    /** The whole note's reminder; those of its items are in the text. */
+    val reminder: LocalDateTime? = null,
 )
 
 /**
@@ -215,6 +219,7 @@ class Vault private constructor(private val context: Context?, private val fixed
             updated = NoteFormat.fmGet(p.fm, "updated").orEmpty(),
             modified = e.modified,
             pinned = NoteFormat.isPinned(p.fm),
+            reminder = Remind.parse(NoteFormat.fmGet(p.fm, Remind.KEY)),
         )
     }.getOrNull()
 
@@ -447,6 +452,30 @@ class Vault private constructor(private val context: Context?, private val fixed
         val e = find(s, s.root, id) ?: return@write
         val p = NoteFormat.parse(s.read(e.ref))
         s.write(e.ref, NoteFormat.compose(NoteFormat.setPinned(p, pinned)))
+    }
+
+    /** Sets the whole note's reminder, or removes it. */
+    suspend fun setReminder(id: String, at: LocalDateTime?) = write { s ->
+        val e = find(s, s.root, id) ?: return@write
+        val p = NoteFormat.parse(s.read(e.ref))
+        s.write(e.ref, NoteFormat.compose(NoteFormat.setReminder(p, at)))
+    }
+
+    /**
+     * Answers the reminder set to [was] on the item [text], or on the whole
+     * note when that is null: removes it, or moves it to [to]. [tick] ticks the
+     * item. Nothing happens when it was changed or removed meanwhile.
+     */
+    suspend fun answerReminder(id: String, text: String?, was: LocalDateTime, to: LocalDateTime?, tick: Boolean) = write { s ->
+        val e = find(s, s.root, id) ?: return@write
+        val p = NoteFormat.parse(readSettled(s, e.ref))
+        if (text == null) {
+            if (Remind.parse(NoteFormat.fmGet(p.fm, Remind.KEY)) != was) return@write
+            NoteFormat.setReminder(p, to)
+        } else {
+            NoteFormat.applySave(p, Remind.changeItem(p.body, text, was, to, tick) ?: return@write, null)
+        }
+        s.write(e.ref, NoteFormat.compose(p))
     }
 
     /**

@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import app.vaultstickies.note.Images
+import app.vaultstickies.note.Remind
+import java.time.LocalDateTime
 
 enum class Kind { TEXT, TASK, BULLET, HEADING, RULE, LINK, IMAGE;
 
@@ -32,6 +34,8 @@ class EdLine(
     var value by mutableStateOf(value)
     /** The line exactly as read from the file, until it is edited. For links and rules, the whole line. */
     var raw: String? = raw
+    /** A checklist item's reminder, shown as a chip after its text. */
+    var remind by mutableStateOf<LocalDateTime?>(null)
     /** A link pasted just now: its Markdown becomes `[Page title](url)` once the title is known. */
     var fresh = false
 
@@ -40,7 +44,7 @@ class EdLine(
     fun markdown(): String {
         raw?.let { return it }
         return when (kind) {
-            Kind.TASK -> "$indent$marker [${if (checked) "x" else " "}] ${value.text}"
+            Kind.TASK -> "$indent$marker [${if (checked) "x" else " "}] ${remind?.let { Remind.with(value.text, it) } ?: value.text}"
             Kind.BULLET -> "$indent$marker ${value.text}"
             Kind.HEADING -> "#".repeat(level) + " " + value.text
             Kind.RULE -> "---"
@@ -95,7 +99,7 @@ class EditorState {
         if (LINK_LINE.matches(s)) return mk(Kind.LINK, s, raw = s)
         if (Images.only(s) != null) return mk(Kind.IMAGE, s, raw = s)
         if (RULE_LINE.matches(s)) return mk(Kind.RULE, "", raw = s)
-        TASK_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.TASK, g[4], s, g[1], g[2], g[3] != " ") }
+        TASK_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.TASK, Remind.strip(g[4]), s, g[1], g[2], g[3] != " ").also { l -> l.remind = Remind.of(g[4]) } }
         BULLET_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.BULLET, g[3], s, g[1], g[2]) }
         Regex("""^(#{1,3}) (.*)$""").matchEntire(s)?.let { return mk(Kind.HEADING, it.groupValues[2], s, level = it.groupValues[1].length) }
         return mk(Kind.TEXT, s, s)
@@ -294,6 +298,7 @@ class EditorState {
             return true
         }
         val join = prev.text.length
+        if (prev.remind == null) prev.remind = l.remind
         prev.value = TextFieldValue(prev.text + l.text, TextRange(join))
         prev.raw = null
         lines.removeAt(i)
@@ -306,6 +311,14 @@ class EditorState {
         l.checked = !l.checked
         l.raw = null
         sortDone()
+    }
+
+    /** The item with the cursor, for the format bar's bell. */
+    fun item(): EdLine? = target()?.takeIf { it.kind == Kind.TASK }
+
+    fun setReminder(l: EdLine, at: LocalDateTime?) {
+        l.remind = at
+        l.raw = null
     }
 
     fun remove(i: Int) {
