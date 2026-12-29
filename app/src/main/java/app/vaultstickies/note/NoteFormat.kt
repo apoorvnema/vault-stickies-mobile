@@ -50,6 +50,11 @@ object NoteFormat {
         return s.toString()
     }
 
+    /** A body as its file keeps it: no empty lines around it. */
+    fun tidy(body: String) = body.replace("\r\n", "\n").trim('\n').trimEnd() + "\n"
+
+    fun sameText(a: String, b: String) = tidy(a) == tidy(b)
+
     fun fmGet(fm: List<String>, key: String): String? {
         val k = "$key:"
         return fm.firstOrNull { it.startsWith(k) }?.substring(k.length)?.trim()

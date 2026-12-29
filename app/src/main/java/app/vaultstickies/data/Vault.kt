@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import app.vaultstickies.note.NoteFormat
+import uniffi.vault_stickies_ffi.mergeBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -288,15 +289,55 @@ class Vault private constructor(private val context: Context?, private val fixed
         id
     }
 
+    /** What an editor's text started from: the note as it was when loaded or last saved there. */
+    data class Base(val body: String, val color: String)
+
+    /**
+     * The outcome of [saveFrom]: the (possibly new) id and what the file now
+     * holds, which differs from what was sent when the note was also changed
+     * elsewhere. [copy] names the other version when both changed the same lines.
+     */
+    data class Saved(val id: String, val body: String, val color: String, val copy: String? = null)
+
+    /** A note's text. Obsidian empties a file before it fills it again, so an empty one gets a moment to settle. */
+    private fun readSettled(s: Store, ref: String): String {
+        repeat(3) {
+            s.read(ref).let { if (it.isNotEmpty()) return it }
+            Thread.sleep(40)
+        }
+        return s.read(ref)
+    }
+
     /**
      * Saves a note's body and color. With [finalize], a note that still has a
      * placeholder name (`Sticky 20…`) is renamed after its first line.
      * Returns the (possibly new) id.
      */
-    suspend fun save(id: String, body: String, color: String?, finalize: Boolean = false): String = write { s ->
+    suspend fun save(id: String, body: String, color: String?, finalize: Boolean = false): String =
+        saveFrom(null, id, body, color, finalize).id
+
+    /**
+     * [save] for an editor that started from [base]. If the file changed since,
+     * the two edits are merged; if they overlap, the editor's text keeps the
+     * note and the other version becomes a note of its own.
+     */
+    suspend fun saveFrom(base: Base?, id: String, text: String, chosen: String?, finalize: Boolean = false): Saved = write { s ->
         val e = find(s, s.root, id)
         val ref = e?.ref ?: s.createFile(s.root, id)
-        val p = if (e != null) NoteFormat.parse(s.read(ref)) else NoteFormat.Parsed(mutableListOf(), "", "")
+        val p = if (e != null) NoteFormat.parse(if (base != null) readSettled(s, ref) else s.read(ref)) else NoteFormat.Parsed(mutableListOf(), "", "")
+        var body = text
+        var copy: String? = null
+        if (base != null && e != null && !NoteFormat.sameText(p.body, base.body) && !NoteFormat.sameText(p.body, text)) {
+            val merged = runCatching { mergeBody(NoteFormat.tidy(base.body), NoteFormat.tidy(text), NoteFormat.tidy(p.body)) }.getOrNull()
+            if (merged != null) body = merged.trimEnd() else {
+                val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm"))
+                val name = NoteFormat.uniqueName(names(s, s.root), "${NoteFormat.stem(id)} (conflict $stamp)")
+                s.write(s.createFile(s.root, name), NoteFormat.compose(p))
+                copy = name
+            }
+        }
+        // A color this editor didn't touch stays as it is in the file.
+        val color = chosen.takeUnless { e != null && base != null && it == base.color }
         val unchanged = p.body.trimEnd() == body.trimEnd() && (color == null || color == NoteFormat.colorOf(p.fm))
         if (!unchanged || e == null) {
             // An edited note jumps back to the top of the board.
@@ -308,10 +349,10 @@ class Vault private constructor(private val context: Context?, private val fixed
             val title = NoteFormat.safeName(NoteFormat.titleOf(p.body, ""))
             if (title.isNotEmpty()) {
                 val nid = NoteFormat.uniqueName(names(s, s.root), title)
-                if (s.rename(ref, nid)) { renamed(id, nid); return@write nid }
+                if (s.rename(ref, nid)) { renamed(id, nid); return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy) }
             }
         }
-        id
+        Saved(id, body, NoteFormat.colorOf(p.fm), copy)
     }
 
     suspend fun setPinned(id: String, pinned: Boolean) = write { s ->
