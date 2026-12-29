@@ -117,11 +117,18 @@ enum NoteFormat {
         return f.string(from: date)
     }
 
-    static func now() -> String { stamp("yyyy-MM-dd HH:mm") }
+    /// To the second, to keep the board's order right for notes edited within a minute.
+    static func now() -> String { stamp("yyyy-MM-dd HH:mm:ss") }
 
     static func fallbackBaseName() -> String { "Sticky " + stamp("yyyy-MM-dd HHmmss") }
 
     static func stem(_ id: String) -> String { id.hasSuffix(".md") ? String(id.dropLast(3)) : id }
+
+    /// The file name a note is shared under: its title, else its own name.
+    static func shareName(_ body: String, id: String) -> String {
+        let t = safeName(titleOf(body, fallback: "")).split(separator: " ").joined(separator: " ")
+        return (t.isEmpty ? stem(id) : t) + ".md"
+    }
 
     /// `base.md`, or `base 2.md`, `base 3.md` … if the name is taken.
     static func uniqueName(_ existing: Set<String>, _ base: String) -> String {
@@ -137,18 +144,20 @@ enum NoteFormat {
     /// Frontmatter and body for a brand-new note, like the desktop's `new_note_file`.
     static func newNote(color: String, body: String, ts: String = now()) -> Parsed {
         let c = colors.contains(color) ? color : "yellow"
-        return Parsed(fm: ["color: \(c)", "cssclasses: [sticky, sticky-\(c)]", "created: \(ts)", "updated: \(ts)", "tags: [sticky]"],
+        return Parsed(fm: ["color: \(c)", "cssclasses: [sticky, sticky-\(c)]", "created: \(ts.prefix(16))", "updated: \(ts)", "tags: [sticky]"],
                       body: body, tail: "")
     }
 
     /// Applies an edit like the desktop's `save_note`: new body, color, and timestamps.
     static func applySave(_ p: inout Parsed, body: String, color: String?, ts: String = now()) {
+        // An edited note jumps back to the top of the board.
+        if trimEnd(p.body) != trimEnd(body) { fmRemove(&p.fm, "order") }
         p.body = body
         var c = "yellow"
         if let color, colors.contains(color) { c = color } else if let old = fmGet(p.fm, "color"), colors.contains(old) { c = old }
         fmSet(&p.fm, "color", c)
         fmSet(&p.fm, "cssclasses", "[sticky, sticky-\(c)]")
-        if fmGet(p.fm, "created") == nil { fmSet(&p.fm, "created", ts) }
+        if fmGet(p.fm, "created") == nil { fmSet(&p.fm, "created", String(ts.prefix(16))) }
         fmSet(&p.fm, "updated", ts)
         if fmGet(p.fm, "tags") == nil { fmSet(&p.fm, "tags", "[sticky]") }
     }

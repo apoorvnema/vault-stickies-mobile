@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import app.vaultstickies.note.NoteFormat
+import uniffi.vault_stickies_ffi.BoardCard
+import uniffi.vault_stickies_ffi.arrangeBoard
+import uniffi.vault_stickies_ffi.boardKey
 import uniffi.vault_stickies_ffi.mergeBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -22,6 +25,8 @@ data class Note(
     val updated: String,
     val modified: Long,
     val pinned: Boolean,
+    /** Its place on the board: higher keys come first. */
+    val key: Long = modified,
 )
 
 /**
@@ -136,14 +141,16 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     private fun toNote(s: Store, e: Store.Entry): Note? = runCatching {
         val p = NoteFormat.parse(s.read(e.ref))
+        val updated = NoteFormat.fmGet(p.fm, "updated")
         Note(
             id = e.name,
             title = NoteFormat.titleOf(p.body, e.name),
             body = p.body,
             color = NoteFormat.colorOf(p.fm),
-            updated = NoteFormat.fmGet(p.fm, "updated").orEmpty(),
+            updated = updated.orEmpty().take(16), // to the minute
             modified = e.modified,
             pinned = NoteFormat.isPinned(p.fm),
+            key = runCatching { boardKey(NoteFormat.fmGet(p.fm, "order"), updated, e.modified) }.getOrDefault(e.modified),
         )
     }.getOrNull()
 
@@ -169,7 +176,7 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     /** Top-level files (the engine keeps only notes). */
     /**
-     * Notes only, like the desktop's list: hidden files (the board order, the
+     * Notes only, like the desktop's list: hidden files (the
      * flags for taking turns with Obsidian) stay on this device. A flag that
      * changes on every sync would otherwise be uploaded every time and wake
      * the paired computer into another sync, forever.
@@ -191,7 +198,6 @@ class Vault private constructor(private val context: Context?, private val fixed
     /** Moves a note deleted on another device to `.trash`, as deleting it here does. */
     fun syncTrash(name: String): Unit = locked { s ->
         val e = find(s, s.root, name) ?: return@locked
-        forget(name)
         val trash = trashDir(s, create = true) ?: error("Could not create .trash")
         val to = NoteFormat.uniqueName(names(s, trash), NoteFormat.stem(name))
         s.writeBytes(s.createFile(trash, to), s.readBytes(e.ref))
@@ -243,42 +249,36 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     // ------------------------------------------------------------ board order
 
-    private var memOrder: List<String> = emptyList()
-
     /**
-     * The board's manual card order (file names), kept on this device like the
-     * desktop app keeps it in its settings: it is not written into the notes.
+     * Puts these notes (one section of the board, pinned or not) in this
+     * order, by an `order:` in as few of them as possible, so that it syncs.
      */
-    var order: List<String>
-        get() = if (context == null) memOrder
-        else prefs.getString("order", "").orEmpty().split('\n').filter { it.isNotEmpty() }
-        private set(v) {
-            if (context == null) memOrder = v else prefs.edit().putString("order", v.joinToString("\n")).apply()
+    suspend fun arrange(ids: List<String>) = write { s ->
+        val files = notes(s, s.root).associateBy { it.name }
+        val cards = ids.mapNotNull { id -> files[id]?.let { toNote(s, it) } }.map { BoardCard(it.id, it.key) }
+        for (c in arrangeBoard(cards)) {
+            val ref = files.getValue(c.name).ref
+            val p = NoteFormat.parse(readSettled(s, ref))
+            NoteFormat.fmSet(p.fm, "order", c.key.toString())
+            s.write(ref, NoteFormat.compose(p))
         }
+    }
 
-    /** Saves the board order after a drag. */
-    fun saveOrder(ids: List<String>) { order = ids }
+    /** Moves a card order made in version 0.6 or before, kept on this device, into the notes. */
+    private suspend fun moveOrderToNotes() {
+        if (context == null) return
+        val ids = prefs.getString("order", null)?.split('\n')?.filter { it.isNotEmpty() } ?: return
+        val pinned = io { s -> notes(s, s.root).filter { it.name in ids }.mapNotNull { toNote(s, it) }.filter { it.pinned }.map { it.id }.toSet() }
+        ids.partition { it in pinned }.toList().forEach { arrange(it) }
+        prefs.edit().remove("order").apply()
+    }
 
-    private fun forget(id: String) { if (id in order) order = order - id }
-    private fun renamed(id: String, nid: String) { if (id in order) order = order.map { if (it == id) nid else it } }
-
-    /**
-     * All notes in board order: notes placed by hand keep their place; the rest
-     * (new or just edited) come first, newest first, like Keep and the desktop app.
-     */
-    suspend fun list(): List<Note> = io { s ->
-        val o = order
-        val pos = o.withIndex().associate { it.value to it.index }
-        cache.notes(notes(s, s.root)) { toNote(s, it) }
-            .sortedWith { a, b ->
-                val x = pos[a.id]; val y = pos[b.id]
-                when {
-                    x != null && y != null -> x.compareTo(y)
-                    x == null && y != null -> -1
-                    x != null && y == null -> 1
-                    else -> b.modified.compareTo(a.modified)
-                }
-            }
+    /** All notes in board order: the last edited first, and those moved by hand where they were put. */
+    suspend fun list(): List<Note> {
+        runCatching { moveOrderToNotes() }
+        return io { s ->
+            cache.notes(notes(s, s.root)) { toNote(s, it) }.sortedWith(compareByDescending<Note> { it.key }.thenBy { it.id })
+        }
     }
 
     suspend fun read(id: String): Note? = io { s -> find(s, s.root, id)?.let { toNote(s, it) } }
@@ -343,8 +343,6 @@ class Vault private constructor(private val context: Context?, private val fixed
         val color = chosen.takeUnless { e != null && base != null && it == base.color }
         val unchanged = p.body.trimEnd() == body.trimEnd() && (color == null || color == NoteFormat.colorOf(p.fm))
         if (!unchanged || e == null) {
-            // An edited note jumps back to the top of the board.
-            if (p.body.trimEnd() != body.trimEnd()) forget(id)
             NoteFormat.applySave(p, body, color)
             s.write(ref, NoteFormat.compose(p))
         }
@@ -352,7 +350,7 @@ class Vault private constructor(private val context: Context?, private val fixed
             val title = NoteFormat.safeName(NoteFormat.titleOf(p.body, ""))
             if (title.isNotEmpty()) {
                 val nid = NoteFormat.uniqueName(names(s, s.root), title)
-                if (s.rename(ref, nid)) { renamed(id, nid); return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy) }
+                if (s.rename(ref, nid)) return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy)
             }
         }
         Saved(id, body, NoteFormat.colorOf(p.fm), copy)
@@ -390,7 +388,6 @@ class Vault private constructor(private val context: Context?, private val fixed
      */
     suspend fun delete(id: String, discardIfEmpty: Boolean = false): String? = write { s ->
         val e = find(s, s.root, id) ?: return@write null
-        forget(id)
         val text = s.read(e.ref)
         if (discardIfEmpty && NoteFormat.isEffectivelyEmpty(NoteFormat.parse(text).body)) {
             s.delete(e.ref)

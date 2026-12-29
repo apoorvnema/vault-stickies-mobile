@@ -108,14 +108,19 @@ object NoteFormat {
         return cut.trim().trimEnd('.')
     }
 
-    private val TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    private val TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val NAME_TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss")
 
+    /** To the second, to keep the board's order right for notes edited within a minute. */
     fun now(): String = LocalDateTime.now().format(TS)
 
     fun fallbackBaseName(): String = "Sticky ${LocalDateTime.now().format(NAME_TS)}"
 
     fun stem(id: String) = id.removeSuffix(".md")
+
+    /** The file name a note is shared under: its title, else its own name. */
+    fun shareName(body: String, id: String): String =
+        safeName(titleOf(body, "")).split(' ').filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { stem(id) } + ".md"
 
     /** `base.md`, or `base 2.md`, `base 3.md` … if the name is taken. */
     fun uniqueName(existing: Set<String>, base: String): String {
@@ -135,7 +140,7 @@ object NoteFormat {
             mutableListOf(
                 "color: $c",
                 "cssclasses: [sticky, sticky-$c]",
-                "created: $ts",
+                "created: ${ts.take(16)}",
                 "updated: $ts",
                 "tags: [sticky]",
             ),
@@ -146,13 +151,15 @@ object NoteFormat {
 
     /** Applies an edit like the desktop's `save_note`: new body, color, and timestamps. */
     fun applySave(p: Parsed, body: String, color: String?, ts: String = now()): Parsed {
+        // An edited note jumps back to the top of the board.
+        if (p.body.trimEnd() != body.trimEnd()) fmRemove(p.fm, "order")
         p.body = body
         val c = color?.takeIf { it in COLORS }
             ?: fmGet(p.fm, "color")?.takeIf { it in COLORS }
             ?: "yellow"
         fmSet(p.fm, "color", c)
         fmSet(p.fm, "cssclasses", "[sticky, sticky-$c]")
-        if (fmGet(p.fm, "created") == null) fmSet(p.fm, "created", ts)
+        if (fmGet(p.fm, "created") == null) fmSet(p.fm, "created", ts.take(16))
         fmSet(p.fm, "updated", ts)
         if (fmGet(p.fm, "tags") == null) fmSet(p.fm, "tags", "[sticky]")
         return p

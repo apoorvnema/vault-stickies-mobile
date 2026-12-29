@@ -1722,7 +1722,7 @@ dependencies = [
 [[package]]
 name = "vault-stickies-sync"
 version = "0.1.0"
-source = "git+https://github.com/apoorvnema/vault-stickies-desktop?rev=e930f196b35e450606d77e5bdccfe55c6d38cee0#e930f196b35e450606d77e5bdccfe55c6d38cee0"
+source = "git+https://github.com/apoorvnema/vault-stickies-desktop?rev=d9b7feec2f5d5b83a6d46cac4d88d27e85e5282f#d9b7feec2f5d5b83a6d46cac4d88d27e85e5282f"
 dependencies = [
  "aes",
  "aes-gcm",

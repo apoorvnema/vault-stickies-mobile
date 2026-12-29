@@ -325,6 +325,27 @@ pub fn merge_body(base: String, ours: String, theirs: String) -> Option<String> 
     vault_stickies_sync::merge::merge_body(&base, &ours, &theirs)
 }
 
+/// A note's key on the board: higher keys come first, then by name. From its
+/// `order:` and `updated:`, else when the file changed (ms).
+#[uniffi::export]
+pub fn board_key(order: Option<String>, updated: Option<String>, modified: i64) -> i64 {
+    vault_stickies_sync::order::board_key(order.as_deref(), updated.as_deref(), modified)
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BoardCard {
+    pub name: String,
+    pub key: i64,
+}
+
+/// The cards whose `order:` must change, with their new keys, for the board to
+/// show one section (pinned or not) in the given order.
+#[uniffi::export]
+pub fn arrange_board(cards: Vec<BoardCard>) -> Vec<BoardCard> {
+    let cards: Vec<(String, i64)> = cards.into_iter().map(|c| (c.name, c.key)).collect();
+    vault_stickies_sync::order::arrange(&cards).into_iter().map(|(i, key)| BoardCard { name: cards[i].0.clone(), key }).collect()
+}
+
 /// Syncs a plain directory (the app's own storage).
 #[uniffi::export]
 pub fn sync_dir(dir: String, remote: RemoteSettings, opts: SyncOptions, state_path: String) -> Result<SyncResult, SyncException> {

@@ -140,6 +140,7 @@ fun NoteCard(note: Note, onOpen: () -> Unit, onToggle: (line: Int, text: String)
                         onClick = { setMenu(false); f() },
                     )
                 }
+                ShareItems(note.id, { note.body }, icons = true) { setMenu(false) }
                 DropdownMenuItem(
                     text = { Text("Delete note") },
                     leadingIcon = { Icon(Icons.Outlined.Delete, null) },

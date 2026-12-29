@@ -159,6 +159,7 @@ struct BoardView: View {
                 }
             }
         } label: { Label("Color", systemImage: "paintpalette") }
+        ShareMenu(id: n.id, text: n.body)
         Button(role: .destructive) { store.delete(n.id) } label: { Label("Delete note", systemImage: "trash") }
     }
 

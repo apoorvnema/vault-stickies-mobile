@@ -15,7 +15,10 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
   Deleting shows **Undo**.
 - Drag to reorder, like the desktop board: long-press a card and move it.
   Drop it in the other section to pin or unpin it. New and edited notes go to
-  the top. The order is kept on this phone only, as the desktop keeps its own.
+  the top. The order is kept in the notes (`updated:`, and `order:` for a card
+  you moved), so it is the same on every device.
+- Share a note from a card's menu or the editor's ⋮ menu, as text or as an
+  `.md` file. Only the note's text is shared, without the frontmatter.
 - Live Markdown editor, like the desktop sticky: markers such as `**` and `~~`
   are hidden and show (faded) only where the cursor is.
   - Type `[] `, `- `, `# `, `## `, `### ` or `---` at the start of a line.

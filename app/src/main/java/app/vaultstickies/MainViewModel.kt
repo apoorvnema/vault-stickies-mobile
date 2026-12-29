@@ -225,11 +225,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pin state when it was dropped in the other section.
      */
     fun reorder(board: List<Note>, moved: String, pinned: Boolean) {
-        vault.saveOrder(board.map { it.id })
         val before = notes.firstOrNull { it.id == moved }?.pinned
         notes = board
-        if (before != null && before != pinned) setPinned(moved, pinned)
-        else viewModelScope.launch { Widgets.refreshAll(getApplication()) }
+        mutate {
+            if (before != null && before != pinned) vault.setPinned(moved, pinned)
+            vault.arrange(board.filter { it.pinned == pinned }.map { it.id })
+        }
     }
     fun toggleTask(id: String, line: Int, text: String) = mutate { vault.toggleTask(id, line, text) }
     fun delete(id: String) = mutate { undoTrash = vault.delete(id) }
