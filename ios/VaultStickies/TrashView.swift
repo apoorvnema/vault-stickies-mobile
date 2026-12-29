@@ -15,6 +15,7 @@ struct TrashView: View {
                 ForEach(store.trash) { n in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(n.title).font(.headline)
+                        if !n.folder.isEmpty { Label(Folders.label(n.folder), systemImage: "folder").font(.caption).foregroundStyle(.secondary) }
                         Text(n.body.components(separatedBy: "\n").dropFirst().joined(separator: " "))
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }

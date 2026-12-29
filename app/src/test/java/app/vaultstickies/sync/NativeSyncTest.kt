@@ -98,5 +98,16 @@ class NativeSyncTest {
         assertEquals(listOf(id), syncB().trashed)
         assertTrue(b.list().isEmpty())
         assertEquals(1, b.listTrash().size)
+
+        // Notes in project folders sync too, and one moved into a project moves on the other phone.
+        val plan = a.create("blue", "Plan", "Project A")
+        val loose = a.create("pink", "Loose idea")
+        syncA(); syncB()
+        assertEquals(setOf("Project A/Plan.md", "Loose idea.md"), b.list().map { it.id }.toSet())
+        File(dirA, loose).renameTo(File(dirA, "Project A/$loose"))
+        syncA()
+        assertTrue(syncB().trashed.isEmpty())
+        assertEquals(setOf(plan, "Project A/Loose idea.md"), b.list().map { it.id }.toSet())
+        assertEquals(1, b.listTrash().size)
     }
 }

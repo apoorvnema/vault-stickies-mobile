@@ -71,17 +71,22 @@ pub struct LocalFile {
 }
 
 /// The notes folder, implemented in Kotlin (Storage Access Framework).
-/// Names are file names in the folder, such as `Groceries.md`.
+/// Names are paths in the folder, such as `Groceries.md` or `Project A/Plan.md`.
 #[uniffi::export(with_foreign)]
 pub trait NoteFolder: Send + Sync {
-    /// Top-level `.md` files (others are ignored anyway).
+    /// The `.md` files, in all folders that aren't hidden. An error, not a
+    /// shorter list, when a folder can't be read: missing files count as deleted.
     fn list(&self) -> Result<Vec<LocalFile>, SyncException>;
     fn read(&self, name: String) -> Result<Vec<u8>, SyncException>;
-    /// Creates or replaces the file.
+    /// Creates or replaces the file, and the folder it is in.
     fn write(&self, name: String, data: Vec<u8>) -> Result<LocalFile, SyncException>;
     /// Moves the note to the folder's `.trash`, as deleting a note in the app does.
     fn trash(&self, name: String) -> Result<(), SyncException>;
+    /// Removes a note that now has another name (it was moved), without a copy in the trash.
+    fn remove(&self, name: String) -> Result<(), SyncException>;
     fn stat(&self, name: String) -> Option<LocalFile>;
+    /// False when only the top level is used, as for a whole Obsidian vault.
+    fn subfolders(&self) -> bool;
 }
 
 struct ForeignStore(Arc<dyn NoteFolder>);
@@ -112,6 +117,12 @@ impl LocalStore for ForeignStore {
     }
     fn stat(&self, name: &str) -> Option<LocalEntry> {
         self.0.stat(name.to_string()).map(entry)
+    }
+    fn remove(&self, name: &str) -> vault_stickies_sync::Result<()> {
+        self.0.remove(name.to_string()).map_err(io_err)
+    }
+    fn subfolders(&self) -> bool {
+        self.0.subfolders()
     }
 }
 
@@ -517,6 +528,13 @@ mod tests {
             self.files.lock().unwrap().remove(&name);
             self.trashed.lock().unwrap().push(name);
             Ok(())
+        }
+        fn remove(&self, name: String) -> Result<(), SyncException> {
+            self.files.lock().unwrap().remove(&name);
+            Ok(())
+        }
+        fn subfolders(&self) -> bool {
+            true
         }
         fn stat(&self, name: String) -> Option<LocalFile> {
             self.files.lock().unwrap().get(&name).map(|(d, t)| LocalFile { name: name.clone(), size: d.len() as u64, mtime: *t })
