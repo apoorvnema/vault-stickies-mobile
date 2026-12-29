@@ -83,6 +83,16 @@ class VaultFoldersTest {
         assertTrue(runCatching { runBlocking { block() } }.exceptionOrNull() is IllegalArgumentException)
 
     @Test
+    fun aJournalKeepsItsPlaceOnTheBoard() = runBlocking {
+        put("A.md"); put("B.md"); put("Journal/2026-12-28.md"); put("Journal/2026-12-29.md")
+        val want = listOf("B.md", "Journal/", "A.md")
+        v.arrange(want)
+        assertEquals(want, v.board().notes.map { it.id })
+        // Its place is in its latest page; the others stay as they were.
+        assertFalse("order:" in File(dir, "Journal/2026-12-28.md").readText())
+    }
+
+    @Test
     fun projects() = runBlocking {
         put("Top.md"); put("attachments/pic.md"); put("Work/Plan.md")
         assertEquals("Home", v.createFolder(" Home "))
@@ -95,7 +105,7 @@ class VaultFoldersTest {
         assertEquals("other", v.read("Home/Plan.md")!!.body)
         assertEquals("Plan 2.md", v.move("Home/Plan 2.md", ""))
 
-        v.saveOrder(listOf("Home/Top.md", "Plan 2.md", "Home/Plan.md"))
+        v.arrange(listOf("Home/Top.md", "Plan 2.md", "Home/Plan.md"))
         refused { v.renameFolder("Home", "work") }
         assertEquals("HOME", v.renameFolder("Home", "HOME"))
         assertEquals("House", v.renameFolder("HOME", "House"))

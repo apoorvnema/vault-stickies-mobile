@@ -7,6 +7,9 @@ import android.provider.DocumentsContract
 import app.vaultstickies.note.Images
 import app.vaultstickies.note.NoteFormat
 import app.vaultstickies.note.Remind
+import uniffi.vault_stickies_ffi.BoardCard
+import uniffi.vault_stickies_ffi.arrangeBoard
+import uniffi.vault_stickies_ffi.boardKey
 import uniffi.vault_stickies_ffi.mergeBody
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,8 @@ data class Note(
     val updated: String,
     val modified: Long,
     val pinned: Boolean,
+    /** Its place on the board: higher keys come first. */
+    val key: Long = modified,
     /** The whole note's reminder; those of its items are in the text. */
     val reminder: LocalDateTime? = null,
     /**
@@ -230,14 +235,16 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     private fun toNote(s: Store, e: Store.Entry): Note? = runCatching {
         val p = NoteFormat.parse(s.read(e.ref))
+        val updated = NoteFormat.fmGet(p.fm, "updated")
         Note(
             id = e.name,
             title = NoteFormat.titleOf(p.body, Folders.fileOf(e.name)),
             body = p.body,
             color = NoteFormat.colorOf(p.fm),
-            updated = NoteFormat.fmGet(p.fm, "updated").orEmpty(),
+            updated = updated.orEmpty().take(16), // to the minute
             modified = e.modified,
             pinned = NoteFormat.isPinned(p.fm),
+            key = runCatching { boardKey(NoteFormat.fmGet(p.fm, "order"), updated, e.modified) }.getOrDefault(e.modified),
             reminder = Remind.parse(NoteFormat.fmGet(p.fm, Remind.KEY)),
         )
     }.getOrNull()
@@ -263,7 +270,7 @@ class Vault private constructor(private val context: Context?, private val fixed
     private fun Store.Entry.toSync(path: String) = SyncFile(path, size, modified)
 
     /**
-     * Notes and their images only, like the desktop's list: hidden files (the board order, the
+     * Notes and their images only, like the desktop's list: hidden files (the
      * flags for taking turns with Obsidian) stay on this device. A flag that
      * changes on every sync would otherwise be uploaded every time and wake
      * the paired computer into another sync, forever.
@@ -292,7 +299,6 @@ class Vault private constructor(private val context: Context?, private val fixed
     fun syncTrash(name: String): Unit = locked { s ->
         if (Folders.folderOf(name) == Images.DIR && Images.isImage(name)) return@locked moveImage(s, Folders.fileOf(name), toTrash = true)
         val e = find(s, s.root, name) ?: return@locked
-        forget(name)
         toTrash(s, name, e)
         removeEmptyFolders(s, s.root, name)
     }
@@ -348,54 +354,54 @@ class Vault private constructor(private val context: Context?, private val fixed
 
     // ------------------------------------------------------------ board order
 
-    private var memOrder: List<String> = emptyList()
-
     /**
-     * The board's manual card order (note ids), kept on this device like the
-     * desktop app keeps it in its settings: it is not written into the notes.
+     * Puts these notes (one section of the board, pinned or not) in this
+     * order, by an `order:` in as few of them as possible, so that it syncs.
+     * A journal's place is that of its latest page.
      */
-    var order: List<String>
-        get() = if (context == null) memOrder
-        else prefs.getString("order", "").orEmpty().split('\n').filter { it.isNotEmpty() }
-        private set(v) {
-            if (context == null) memOrder = v else prefs.edit().putString("order", v.joinToString("\n")).apply()
-        }
-
-    /** Saves the board order after a drag. */
-    fun saveOrder(ids: List<String>) { order = ids }
-
-    private fun forget(id: String) { if (id in order) order = order - id }
-    private fun renamed(id: String, nid: String) { if (id in order) order = order.map { if (it == id) nid else it } }
-
-    /**
-     * Board order: notes placed by hand keep their place; the rest (new or just
-     * edited) come first, newest first, like Keep and the desktop app.
-     */
-    private fun ordered(notes: List<Note>): List<Note> {
-        val pos = order.withIndex().associate { it.value to it.index }
-        return notes.sortedWith { a, b ->
-            val x = pos[a.id]; val y = pos[b.id]
-            when {
-                x != null && y != null -> x.compareTo(y)
-                x == null && y != null -> -1
-                x != null && y == null -> 1
-                else -> b.modified.compareTo(a.modified)
-            }
+    suspend fun arrange(ids: List<String>) = write { s ->
+        val files = notes(s, s.root).associateBy { it.name }
+        val cards = ids.mapNotNull { id -> fileId(s, id)?.let(files::get)?.let { toNote(s, it) } }.map { BoardCard(it.id, it.key) }
+        for (c in arrangeBoard(cards)) {
+            val ref = files.getValue(c.name).ref
+            val p = NoteFormat.parse(readSettled(s, ref))
+            NoteFormat.fmSet(p.fm, "order", c.key.toString())
+            s.write(ref, NoteFormat.compose(p))
         }
     }
 
+    /** Moves a card order made in version 0.6 or before, kept on this device, into the notes. */
+    private suspend fun moveOrderToNotes() {
+        if (context == null) return
+        val ids = prefs.getString("order", null)?.split('\n')?.filter { it.isNotEmpty() } ?: return
+        val pinned = io { s -> notes(s, s.root).filter { it.name in ids }.mapNotNull { toNote(s, it) }.filter { it.pinned }.map { it.id }.toSet() }
+        ids.partition { it in pinned }.toList().forEach { arrange(it) }
+        prefs.edit().remove("order").apply()
+    }
+
+    /** Board order: the last edited first, and those moved by hand where they were put. */
+    private fun ordered(notes: List<Note>) = notes.sortedWith(compareByDescending<Note> { it.key }.thenBy { it.id })
+
     /** All notes in all projects, with every journal page as a note of its own. */
-    suspend fun list(): List<Note> = io { s -> ordered(cache.notes(notes(s, s.root)) { toNote(s, it) }) }
+    suspend fun list(): List<Note> {
+        runCatching { moveOrderToNotes() }
+        return io { s -> ordered(cache.notes(notes(s, s.root)) { toNote(s, it) }) }
+    }
 
     /** The board: the notes with each journal as one, and the projects (null in a whole vault, which has none). */
     data class Board(val notes: List<Note>, val folders: List<Folders.Folder>?)
 
-    suspend fun board(): Board = io { s ->
+    suspend fun board(): Board {
+        runCatching { moveOrderToNotes() }
+        return io(::board)
+    }
+
+    private fun board(s: Store): Board {
         val t = tree(s, s.root)
         val (pages, notes) = cache.notes(t.notes) { toNote(s, it) }.partition { Folders.pageOf(it.id) != null }
         val days = pages.groupBy { Folders.pageOf(it.id)!!.first }
         val journals = t.folders.filter { it.journal }.map { journal(it.path + "/", days[it.path + "/"].orEmpty()) }
-        Board(ordered(notes + journals), t.folders.takeUnless { t.isVault })
+        return Board(ordered(notes + journals), t.folders.takeUnless { t.isVault })
     }
 
     private fun journal(id: String, pages: List<Note>): Note {
@@ -446,7 +452,6 @@ class Vault private constructor(private val context: Context?, private val fixed
         if (to == path) return@write path
         val ref = folder(s, s.root, path) ?: refuse("There is no project “$path”.")
         if (!s.rename(ref, Folders.fileOf(to))) refuse("Couldn't rename the project.")
-        order = order.map { Folders.moved(it, path, to) }
         to
     }
 
@@ -465,7 +470,6 @@ class Vault private constructor(private val context: Context?, private val fixed
         val to = freePath(s, s.root, project, NoteFormat.stem(Folders.fileOf(id)))
         s.writeBytes(createFile(s, s.root, to), s.readBytes(e.ref))
         s.delete(e.ref)
-        renamed(id, to)
         to
     }
 
@@ -480,8 +484,7 @@ class Vault private constructor(private val context: Context?, private val fixed
         val path = id.trimEnd('/')
         // Notes that aren't pages of a day stay when only the journal goes.
         val out = notes(s, s.root).filter { if (Folders.isJournal(id)) Folders.pageOf(it.name)?.first == id else Folders.isIn(it.name, path) }
-            .map { e -> Trashed(toTrash(s, e.name, e), e.name).also { forget(e.name) } }
-        forget("$path/")
+            .map { e -> Trashed(toTrash(s, e.name, e), e.name) }
         fun removeEmpty(ref: String) {
             s.children(ref).forEach { if (it.isDir) removeEmpty(it.ref) }
             if (s.children(ref).isEmpty()) s.delete(ref)
@@ -557,8 +560,6 @@ class Vault private constructor(private val context: Context?, private val fixed
         val color = chosen.takeUnless { e != null && base != null && it == base.color }
         val unchanged = p.body.trimEnd() == body.trimEnd() && (color == null || color == NoteFormat.colorOf(p.fm))
         if (!unchanged || e == null) {
-            // An edited note jumps back to the top of the board.
-            if (p.body.trimEnd() != body.trimEnd()) forget(id)
             val had = Images.embeds(p.body)
             val has = Images.embeds(body)
             NoteFormat.applySave(p, body, color)
@@ -570,7 +571,7 @@ class Vault private constructor(private val context: Context?, private val fixed
             val title = NoteFormat.safeName(NoteFormat.titleOf(p.body, ""))
             if (title.isNotEmpty()) {
                 val nid = freePath(s, s.root, Folders.folderOf(id), title)
-                if (s.rename(ref, Folders.fileOf(nid))) { renamed(id, nid); return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy) }
+                if (s.rename(ref, Folders.fileOf(nid))) return@write Saved(nid, body, NoteFormat.colorOf(p.fm), copy)
             }
         }
         Saved(id, body, NoteFormat.colorOf(p.fm), copy)
@@ -647,7 +648,6 @@ class Vault private constructor(private val context: Context?, private val fixed
      */
     suspend fun delete(id: String, discardIfEmpty: Boolean = false): String? = write { s ->
         val e = find(s, s.root, id) ?: return@write null
-        forget(id)
         val text = s.read(e.ref)
         if (discardIfEmpty && NoteFormat.isEffectivelyEmpty(NoteFormat.parse(text).body)) {
             s.delete(e.ref)

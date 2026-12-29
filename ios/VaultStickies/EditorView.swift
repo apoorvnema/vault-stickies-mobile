@@ -140,6 +140,7 @@ struct EditorView: View {
                     Button { if preview { edit(at: nil) } else { preview = true } } label: {
                         preview ? Label("Edit", systemImage: "pencil") : Label("Preview", systemImage: "eye")
                     }
+                    ShareMenu(id: id, text: text)
                     Button { router.editing = nil } label: { Label("Notes list", systemImage: "square.grid.2x2") }
                     Button(role: .destructive) {
                         pending?.cancel(); flush(); gone = true; store.delete(id); dismiss()

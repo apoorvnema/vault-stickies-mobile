@@ -287,11 +287,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Notes of other projects keep their places between the ones shown.
         val shown = board.map { it.id }.toSet()
         val next = board.iterator()
-        val all = notes.map { if (it.id in shown && next.hasNext()) next.next() else it }
-        vault.saveOrder(all.map { it.id })
-        notes = all
-        if (before != null && before != pinned) setPinned(moved, pinned)
-        else viewModelScope.launch { Widgets.refreshAll(getApplication()) }
+        notes = notes.map { if (it.id in shown && next.hasNext()) next.next() else it }
+        mutate {
+            if (before != null && before != pinned) vault.setPinned(moved, pinned)
+            vault.arrange(board.filter { it.pinned == pinned }.map { it.id })
+        }
     }
     fun toggleTask(id: String, line: Int, text: String) = mutate { vault.toggleTask(id, line, text) }
     /** Deletes a note, a whole journal, or with [folder] a project; all go to the trash. */

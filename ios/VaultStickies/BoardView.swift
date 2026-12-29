@@ -246,6 +246,7 @@ struct BoardView: View {
                 }
             }
         } label: { Label("Color", systemImage: "paintpalette") }
+        ShareMenu(id: n.id, text: n.body)
     }
 
     /// "Synced 2 min ago": a tap syncs now, or asks Obsidian to sync when the notes are in a vault it syncs.

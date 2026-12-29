@@ -10,6 +10,8 @@ struct Note: Identifiable, Equatable {
     let updated: String
     let modified: Date
     let pinned: Bool
+    /// Its place on the board: higher keys come first.
+    let key: Int64
     /// The whole note's reminder; those of its items are in the text.
     var reminder: Date?
     /// For a journal, which the board shows as one card: its days, newest first.
@@ -244,35 +246,42 @@ final class NoteStore: ObservableObject {
 
     // MARK: board order
 
-    /// The board's manual card order (file names), kept on this device.
-    private var orderKey: String { mode == .folder ? "order:" + dir.path : "order" }
-    private var order: [String] {
-        get { defaults.stringArray(forKey: orderKey) ?? [] }
-        set { defaults.set(newValue, forKey: orderKey) }
+    /// Puts these notes (one section of the board, pinned or not) in this order,
+    /// by an `order:` in as few of them as possible, so that it syncs.
+    /// A journal's place is that of its latest page.
+    func arrange(_ ids: [String]) {
+        locked {
+            let cards = ids.compactMap(fileId).compactMap { load($0, in: dir) }.map { BoardCard(name: $0.id, key: $0.key) }
+            for c in arrangeBoard(cards: cards) {
+                let url = dir.appendingPathComponent(c.name)
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                var p = NoteFormat.parse(text)
+                NoteFormat.fmSet(&p.fm, "order", String(c.key))
+                try? write(url, NoteFormat.compose(p))
+            }
+        }
+        changed()
     }
 
-    func saveOrder(_ ids: [String]) { order = ids; reload() }
+    /// Moves a card order made in version 0.6 or before, kept on this device, into the notes.
+    private func moveOrderToNotes() {
+        let key = mode == .folder ? "order:" + dir.path : "order"
+        guard let ids = defaults.stringArray(forKey: key) else { return }
+        defaults.removeObject(forKey: key)
+        let old = ids.compactMap { load($0, in: dir) }
+        arrange(old.filter(\.pinned).map(\.id))
+        arrange(old.filter { !$0.pinned }.map(\.id))
+    }
 
     /// Moves a card on the board: before `target` (nil: the end of its section),
     /// pinning or unpinning it to match the section it lands in, like dragging on the desktop board.
     func move(_ id: String, before target: String?, pinned: Bool) {
         guard let moving = board.first(where: { $0.id == id }), id != target else { return }
         if moving.pinned != pinned { setPinned(id, pinned) }
-        var ids = board.map(\.id).filter { $0 != id }
-        let pinnedIds = Set(board.filter { $0.pinned && $0.id != id }.map(\.id))
-        if let target, let i = ids.firstIndex(of: target) {
-            ids.insert(id, at: i)
-        } else {
-            // The end of the section: after the last pinned note, or at the very end.
-            let at = pinned ? (ids.lastIndex(where: { pinnedIds.contains($0) }).map { $0 + 1 } ?? 0) : ids.count
-            ids.insert(id, at: at)
-        }
-        saveOrder(ids)
+        var ids = board.filter { $0.pinned == pinned && $0.id != id }.map(\.id)
+        ids.insert(id, at: target.flatMap { ids.firstIndex(of: $0) } ?? ids.count)
+        arrange(ids)
     }
-
-    private func forget(_ id: String) { if order.contains(id) { order.removeAll { $0 == id } } }
-
-    private func renamed(_ id: String, _ nid: String) { order = order.map { $0 == id ? nid : $0 } }
 
     // MARK: reading
 
@@ -283,30 +292,28 @@ final class NoteStore: ObservableObject {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let p = NoteFormat.parse(text)
         let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+        let updated = NoteFormat.fmGet(p.fm, "updated")
         return Note(id: id, title: NoteFormat.titleOf(p.body, fallback: Folders.fileOf(id)), body: p.body,
-                    color: NoteFormat.colorOf(p.fm), updated: NoteFormat.fmGet(p.fm, "updated") ?? "", modified: mod,
-                    pinned: NoteFormat.isPinned(p.fm), reminder: Remind.parse(NoteFormat.fmGet(p.fm, Remind.key)))
+                    color: NoteFormat.colorOf(p.fm), updated: String((updated ?? "").prefix(16)), modified: mod,
+                    pinned: NoteFormat.isPinned(p.fm),
+                    key: boardKey(order: NoteFormat.fmGet(p.fm, "order"), updated: updated, modified: Int64(mod.timeIntervalSince1970 * 1000)),
+                    reminder: Remind.parse(NoteFormat.fmGet(p.fm, Remind.key)))
     }
 
-    /// Notes in board order: pinned first; notes placed by hand keep their
-    /// place; the rest (new or just edited) come first, newest first.
+    /// Notes in board order: pinned first, then the last edited first, and
+    /// those moved by hand where they were put.
     func reload() {
         version += 1
         guard mode != nil else { notes = []; board = []; projects = nil; trash = []; return }
+        moveOrderToNotes()
         let folders = Folders.all(in: dir)
         projects = Folders.isVaultRoot(dir) ? nil : folders.filter { !Folders.isJournalFolder($0) }
-        let pos = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let all = noteIds(in: dir).compactMap { load($0, in: dir) }
         let pages = Dictionary(grouping: all.filter { Folders.pageOf($0.id) != nil }, by: { Folders.pageOf($0.id)?.journal ?? "" })
         let journals = folders.filter(Folders.isJournalFolder).map { Self.journal($0 + "/", pages[$0 + "/"] ?? []) }
         let ordered: (Note, Note) -> Bool = { a, b in
             if a.pinned != b.pinned { return a.pinned }
-            switch (pos[a.id], pos[b.id]) {
-            case let (x?, y?): return x < y
-            case (nil, _?): return true
-            case (_?, nil): return false
-            default: return a.modified > b.modified
-            }
+            return a.key != b.key ? a.key > b.key : a.id < b.id
         }
         notes = all.sorted(by: ordered)
         board = (all.filter { Folders.pageOf($0.id) == nil } + journals).sorted(by: ordered)
@@ -318,10 +325,10 @@ final class NoteStore: ObservableObject {
         let days = pages.sorted { $0.id > $1.id }
         // One without pages was just made: first on the board.
         guard let l = days.first else {
-            return Note(id: id, title: Folders.journal, body: "", color: "yellow", updated: "", modified: .distantFuture, pinned: false, pages: [])
+            return Note(id: id, title: Folders.journal, body: "", color: "yellow", updated: "", modified: .distantFuture, pinned: false, key: .max, pages: [])
         }
         return Note(id: id, title: Folders.journal, body: l.body, color: l.color, updated: l.updated,
-                    modified: days.map(\.modified).max() ?? l.modified, pinned: l.pinned, reminder: l.reminder, pages: days)
+                    modified: days.map(\.modified).max() ?? l.modified, pinned: l.pinned, key: l.key, reminder: l.reminder, pages: days)
     }
 
     /// The days a journal has pages for.
@@ -464,8 +471,6 @@ final class NoteStore: ObservableObject {
             }
             let unchanged = NoteFormat.trimEnd(p.body) == NoteFormat.trimEnd(body) && (color == nil || color == NoteFormat.colorOf(p.fm))
             if !unchanged || existing == nil {
-                // An edited note jumps back to the top of the board.
-                if NoteFormat.trimEnd(p.body) != NoteFormat.trimEnd(body) { forget(id) }
                 let had = Images.embeds(p.body), has = Images.embeds(body)
                 NoteFormat.applySave(&p, body: body, color: color)
                 // A note that couldn't be written still shows its old images.
@@ -479,7 +484,6 @@ final class NoteStore: ObservableObject {
                 if !title.isEmpty {
                     let n = Folders.freePath(in: dir, folder: Folders.folderOf(id), base: title)
                     if (try? fm.moveItem(at: url, to: dir.appendingPathComponent(n))) != nil {
-                        renamed(id, n)
                         touched = true
                         return Saved(id: n, body: body, color: NoteFormat.colorOf(p.fm), copy: copy)
                     }
@@ -569,7 +573,6 @@ final class NoteStore: ObservableObject {
         let out: String? = locked {
             let url = dir.appendingPathComponent(id)
             guard fm.fileExists(atPath: url.path) else { return nil }
-            forget(id)
             if discardIfEmpty, let n = load(id, in: dir), NoteFormat.isEffectivelyEmpty(n.body) {
                 try? fm.removeItem(at: url)
                 return nil
@@ -636,7 +639,6 @@ final class NoteStore: ObservableObject {
                 try? fm.moveItem(at: between, to: dir.appendingPathComponent(path))
                 throw error
             }
-            order = order.map { Folders.moved($0, from: path, to: to) }
             return to
         }
         changed()
@@ -663,7 +665,6 @@ final class NoteStore: ObservableObject {
         let to: String = try locked {
             let to = Folders.freePath(in: dir, folder: project, base: NoteFormat.stem(Folders.fileOf(id)))
             try Folders.move(dir.appendingPathComponent(id), dir.appendingPathComponent(to))
-            renamed(id, to)
             return to
         }
         changed()
@@ -679,10 +680,8 @@ final class NoteStore: ObservableObject {
             // Notes that aren't pages of a day stay when only the journal goes.
             let gone = noteIds(in: dir).filter { isJournal ? Folders.pageOf($0)?.journal == id : Folders.isIn($0, path) }.compactMap { n -> Trashed.Item? in
                 guard let t = try? Folders.trash(n, in: dir) else { return nil }
-                forget(n)
                 return Trashed.Item(trashName: t, id: n)
             }
-            forget(path + "/")
             removeEmptyTree(dir.appendingPathComponent(path))
             return gone
         }

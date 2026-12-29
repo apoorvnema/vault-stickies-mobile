@@ -37,9 +37,8 @@ class VaultFileStoreTest {
         assertFalse(v.toggleTask(id, 0, "nope"))
 
         v.setPinned(id, true)
-        val list = v.list()
-        assertEquals(id, list.first().id)
-        assertTrue(list.first().pinned)
+        // (Edited within the same second as the other note, so by name on the board.)
+        assertTrue(v.list().single { it.id == id }.pinned)
 
         v.delete(id)
         assertFalse(File(dir, id).exists())
@@ -93,23 +92,28 @@ class VaultFileStoreTest {
         val dir = tmp.newFolder("Sticky")
         val v = vault(dir)
         val a = v.create("yellow", "A"); val b = v.create("yellow", "B"); val c = v.create("yellow", "C")
-        File(dir, a).setLastModified(1_000_000L); File(dir, b).setLastModified(2_000_000L); File(dir, c).setLastModified(3_000_000L)
-        // Unordered notes: newest first.
+        // The last edited first, whatever the file times are: those differ between devices.
+        for ((i, id) in listOf(a, b, c).withIndex()) File(dir, id).run {
+            writeText(readText().replace(Regex("updated: .*"), "updated: 2026-12-0${i + 1} 10:00"))
+            setLastModified(1_000_000L * (3 - i))
+        }
         assertEquals(listOf(c, b, a), v.list().map { it.id })
         // A dragged order is kept.
-        v.saveOrder(listOf(a, c, b))
+        v.arrange(listOf(a, c, b))
         assertEquals(listOf(a, c, b), v.list().map { it.id })
+        // Only the moved note says so.
+        assertEquals(listOf(a), listOf(a, b, c).filter { "order: " in File(dir, it).readText() })
         // A new note goes first.
         val d = v.create("yellow", "D")
         assertEquals(listOf(d, a, c, b), v.list().map { it.id })
         // Editing a note moves it to the top; a color change alone does not.
         v.save(b, "B edited", null)
-        v.save(c, "C", "green")
-        assertEquals(b, v.list().first().id)
-        assertEquals(listOf(a, c), v.order)
-        // Deleting forgets it.
-        v.delete(a)
-        assertEquals(listOf(c), v.order)
+        assertEquals(b, v.list().first { it.id != d }.id)
+        assertTrue("order: " in File(dir, a).readText())
+        v.save(a, "A", "pink")
+        assertTrue("order: " in File(dir, a).readText())
+        v.save(a, "A edited", null)
+        assertFalse("order: " in File(dir, a).readText())
     }
 
     @Test

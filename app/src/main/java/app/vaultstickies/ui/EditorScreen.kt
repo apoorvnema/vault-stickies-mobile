@@ -389,6 +389,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
                             if (id != null) vm.float(id)
                         }
                     })
+                    ShareItems(handle.id.orEmpty(), ::body, icons = false) { menu = false }
                     DropdownMenuItem(text = { Text("Notes list") }, onClick = { menu = false; close() })
                     DropdownMenuItem(text = { Text(if (page != null) "Delete this day" else "Delete note") }, onClick = {
                         menu = false

@@ -15,7 +15,10 @@ Open source under the MIT license. No account, no tracking. Network use: link pr
   Deleting shows **Undo**.
 - Drag to reorder, like the desktop board: long-press a card and move it.
   Drop it in the other section to pin or unpin it. New and edited notes go to
-  the top. The order is kept on this phone only, as the desktop keeps its own.
+  the top. The order is kept in the notes (`updated:`, and `order:` for a card
+  you moved), so it is the same on every device.
+- Share a note from a card's menu or the editor's ⋮ menu, as text or as an
+  `.md` file. Only the note's text is shared, without the frontmatter.
 - Projects: the row above the board. **New project** makes a folder in the notes
   folder, and a chosen project shows only its notes; new notes go into it. Tap
   the chosen project again to add a journal, rename it or delete it (its notes go

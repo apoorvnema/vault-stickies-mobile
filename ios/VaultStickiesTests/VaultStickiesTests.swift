@@ -399,7 +399,7 @@ final class BoardTests: XCTestCase {
         let a = store.create(color: "yellow", body: "A")
         let b = store.create(color: "yellow", body: "B")
         let c = store.create(color: "yellow", body: "C")
-        store.saveOrder([a, b, c])
+        store.arrange([a, b, c])
         XCTAssertEqual(store.notes.map(\.id), [a, b, c])
         store.move(c, before: a, pinned: false)
         XCTAssertEqual(store.notes.map(\.id), [c, a, b])
@@ -408,6 +408,33 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(store.notes.first?.id, b)
         XCTAssertEqual(store.note(b)?.pinned, true)
         XCTAssertEqual(store.notes.map(\.id), [b, c, a])
+        // An edited note goes back to the top of its section.
+        XCTAssertTrue(raw(c).contains("order: "))
+        store.save(a, body: "A edited", color: nil)
+        XCTAssertFalse(raw(a).contains("order: "))
+    }
+
+    private func raw(_ id: String) -> String {
+        (try? String(contentsOf: dir.appendingPathComponent(id), encoding: .utf8)) ?? ""
+    }
+
+    func testAnOrderKeptOnThisDeviceMovesIntoTheNotes() throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (i, n) in ["A", "B", "C"].enumerated() {
+            try "---\nupdated: 2026-12-0\(i + 1) 10:00\n---\n\(n)\n".write(to: dir.appendingPathComponent(n + ".md"), atomically: true, encoding: .utf8)
+        }
+        defaults.set(["B.md", "C.md", "A.md"], forKey: "order")
+        let s = NoteStore(dir: dir, defaults: defaults)
+        s.reload()
+        XCTAssertEqual(s.notes.map(\.id), ["B.md", "C.md", "A.md"])
+        XCTAssertNil(defaults.stringArray(forKey: "order"))
+    }
+
+    func testSharedFile() throws {
+        let url = try NoteFile(id: "Sticky 1.md", body: "# Trip # Goa?\n- [ ] pack\n").write()
+        XCTAssertEqual(url.lastPathComponent, "Trip Goa.md")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Trip # Goa?\n- [ ] pack\n")
     }
 
     func testAnEmptyNewNoteDoesNotSync() {
