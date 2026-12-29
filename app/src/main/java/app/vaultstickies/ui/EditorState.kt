@@ -10,7 +10,7 @@ import app.vaultstickies.note.Images
 import app.vaultstickies.note.Remind
 import java.time.LocalDateTime
 
-enum class Kind { TEXT, TASK, BULLET, HEADING, RULE, LINK, IMAGE;
+enum class Kind { TEXT, TASK, BULLET, NUMBER, HEADING, RULE, LINK, IMAGE;
 
     /** A line that is one piece, with no text to put the cursor in. */
     val isBlock get() = this == RULE || this == LINK || this == IMAGE
@@ -38,6 +38,20 @@ class EdLine(
     var remind by mutableStateOf<LocalDateTime?>(null)
     /** A link pasted just now: its Markdown becomes `[Page title](url)` once the title is known. */
     var fresh = false
+    /** A numbered line's number and `.` or `)`. */
+    var number by mutableStateOf(1)
+    var delim = "."
+    /** What the line's list counts from. */
+    var start: Int? = null
+    /** Where the line is in the file, which keeps ticked items in their place; null once it is moved. */
+    var rank: Double? = null
+
+    fun info(): ListInfo? = when (kind) {
+        Kind.TASK -> ListInfo(indent.length, checked)
+        Kind.BULLET -> ListInfo(indent.length)
+        Kind.NUMBER -> ListInfo(indent.length, num = number, delim = delim, start = start)
+        else -> null
+    }
 
     val text get() = value.text
 
@@ -46,6 +60,7 @@ class EdLine(
         return when (kind) {
             Kind.TASK -> "$indent$marker [${if (checked) "x" else " "}] ${remind?.let { Remind.with(value.text, it) } ?: value.text}"
             Kind.BULLET -> "$indent$marker ${value.text}"
+            Kind.NUMBER -> "$indent$number$delim ${value.text}"
             Kind.HEADING -> "#".repeat(level) + " " + value.text
             Kind.RULE -> "---"
             Kind.LINK, Kind.IMAGE -> value.text
@@ -70,6 +85,7 @@ enum class SlashItem(val label: String, val hint: String) {
     H2("Heading 2", "##"),
     H3("Heading 3", "###"),
     BULLET("Bulleted list", "-"),
+    NUMBER("Numbered list", "1."),
     TASK("Checklist", "[ ]"),
     RULE("Divider", "---"),
     IMAGE("Image", "Photo"),
@@ -88,8 +104,10 @@ class EditorState {
     var pendingFocus by mutableStateOf<Long?>(null)
     /** The line showing the slash menu, and the menu's filter text. */
     var slash by mutableStateOf<Pair<Long, String>?>(null)
+    /** The row being dragged. */
+    var dragging by mutableStateOf<Long?>(null)
     private var nextKey = 0L
-    /** The loaded body, and the same lines as sorted for display, to tell an unedited note. */
+    /** The loaded body, and the same lines with their lists numbered, to tell an unedited note. */
     private var original = "" to ""
 
     private fun mk(kind: Kind, text: String, raw: String? = null, indent: String = "", marker: String = "-", checked: Boolean = false, level: Int = 1, cursor: Int = text.length) =
@@ -101,6 +119,10 @@ class EditorState {
         if (RULE_LINE.matches(s)) return mk(Kind.RULE, "", raw = s)
         TASK_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.TASK, Remind.strip(g[4]), s, g[1], g[2], g[3] != " ").also { l -> l.remind = Remind.of(g[4]) } }
         BULLET_LINE.matchEntire(s)?.let { val g = it.groupValues; return mk(Kind.BULLET, g[3], s, g[1], g[2]) }
+        NUMBER_LINE.matchEntire(s)?.let {
+            val g = it.groupValues
+            return mk(Kind.NUMBER, g[4], s, g[1]).apply { number = g[2].toInt(); delim = g[3] }
+        }
         Regex("""^(#{1,3}) (.*)$""").matchEntire(s)?.let { return mk(Kind.HEADING, it.groupValues[2], s, level = it.groupValues[1].length) }
         return mk(Kind.TEXT, s, s)
     }
@@ -108,9 +130,11 @@ class EditorState {
     fun load(body: String) {
         lines.clear()
         lines.addAll(body.split("\n").map(::parseLine))
+        lines.forEachIndexed { i, l -> l.rank = i.toDouble() }
         val before = markdown()
-        sortDone()
+        renumber()
         original = before to markdown()
+        showInOrder(lines.toList())
         ensureTrailingText()
         slash = null
     }
@@ -127,25 +151,47 @@ class EditorState {
         focus(line, old.value.selection.start)
     }
 
-    private fun markdown() = lines.joinToString("\n") { it.markdown() }.trimEnd()
+    private fun markdown() = inFileOrder().joinToString("\n") { it.markdown() }.trimEnd()
 
-    /** The note's Markdown. Until something is edited it is the text as loaded, so opening a note never reorders its file. */
+    /** The note's Markdown. Until something is edited it is the text as loaded, so opening a note never renumbers its file. */
     fun body(): String = markdown().let { if (it == original.second) original.first else it }
 
-    /** Moves ticked items below the ones still to do, like the desktop. */
-    private fun sortDone() {
-        val order = doneLast(lines.size) { i ->
-            val l = lines[i]
-            when (l.kind) {
-                Kind.TASK -> ListInfo(l.indent.length, l.checked)
-                Kind.BULLET -> ListInfo(l.indent.length, null)
-                else -> null
-            }
-        }
-        if (order.withIndex().all { (i, x) -> i == x }) return
-        val sorted = order.map { lines[it] }
+    private fun info(of: List<EdLine>): (Int) -> ListInfo? = of.map { it.info() }.let { all -> { i -> all[i] } }
+
+    /** The lines in the order of the file, where ticked items keep their place. */
+    private fun inFileOrder(): List<EdLine> = fileOrder(lines.size, info(lines)) { lines[it].rank }.map { lines[it] }
+
+    /** Shows [file], given in file order, with the ticked items last. */
+    private fun showInOrder(file: List<EdLine>) = arrange(doneLast(file.size, info(file)).map { file[it] })
+
+    private fun arrange(order: List<EdLine>) {
+        if (order == lines.toList()) return
         lines.clear()
-        lines.addAll(sorted)
+        lines.addAll(order)
+    }
+
+    /** Every edit goes through here: afterwards the lists are numbered and the lines know their place in the file. */
+    private inline fun <T> change(edit: () -> T): T {
+        val out = edit()
+        renumber()
+        inFileOrder().forEachIndexed { i, l -> l.rank = i.toDouble() }
+        return out
+    }
+
+    private fun renumber() {
+        listNumbers(lines.size, info(lines)).forEachIndexed { i, x ->
+            if (x == null) return@forEachIndexed
+            val l = lines[i]
+            if (l.number != x.num) { l.number = x.num; l.raw = null }
+            l.start = x.start
+        }
+    }
+
+    /** Makes a line the first of a list, or the top of the list below it. */
+    private fun setNumber(l: EdLine) {
+        l.start = startFor(lines.size, info(lines), index(l.key))
+        l.number = l.start ?: 1
+        l.raw = null
     }
 
     fun index(key: Long?) = lines.indexOfFirst { it.key == key }
@@ -167,6 +213,10 @@ class EditorState {
     }
 
     fun onChange(i: Int, v: TextFieldValue) {
+        if (lines.getOrNull(i)?.text == v.text) edit(i, v) else change { edit(i, v) }
+    }
+
+    private fun edit(i: Int, v: TextFieldValue) {
         val l = lines.getOrNull(i) ?: return
         val old = l.text
         if (v.text == old) { l.value = v; updateSlash(l); return }
@@ -211,6 +261,15 @@ class EditorState {
                     return
                 }
             }
+            Regex("""^(\d{1,9})([.)]) """).find(v.text)?.let { m ->
+                if (cur == m.value.length && !old.startsWith(m.value)) {
+                    l.kind = Kind.NUMBER
+                    l.indent = ""
+                    l.number = m.groupValues[1].toInt(); l.start = l.number; l.delim = m.groupValues[2]
+                    l.value = TextFieldValue(v.text.substring(m.value.length), TextRange(0))
+                    return
+                }
+            }
             if (v.text == "---" && cur == 3) {
                 l.kind = Kind.RULE; l.value = TextFieldValue(""); l.raw = "---"
                 val next = lines.getOrNull(i + 1)
@@ -226,7 +285,7 @@ class EditorState {
         val parts = v.text.split("\n")
         val rest = parts.drop(1)
         slash = null
-        val listy = l.kind == Kind.TASK || l.kind == Kind.BULLET
+        val listy = l.info() != null
         if (rest.size == 1 && listy && parts[0].isEmpty() && rest[0].isEmpty()) {
             // Enter on an empty item ends the list.
             l.kind = Kind.TEXT; l.indent = ""
@@ -237,7 +296,13 @@ class EditorState {
         if (rest.size == 1) {
             // Enter: the new line continues a list, carrying the text after the cursor.
             val n = if (listy) mk(l.kind, rest[0], indent = l.indent, marker = l.marker, cursor = 0) else mk(Kind.TEXT, rest[0], cursor = 0)
+            n.number = l.number; n.delim = l.delim; n.start = l.start
+            n.rank = l.rank?.plus(0.5)
+            // The rest of a ticked item stays ticked; a new item is still to do.
+            val done = l.kind == Kind.TASK && l.checked
+            n.checked = done && rest[0].isNotBlank()
             insertAfter(i, n)
+            if (done) showInOrder(inFileOrder())
             pendingFocus = n.key
         } else {
             // Pasted lines keep their Markdown.
@@ -260,7 +325,9 @@ class EditorState {
     }
 
     /** Applies a slash-menu choice; returns true for one the screen carries out (Markdown source, an image, a drawing). */
-    fun applySlash(item: SlashItem): Boolean {
+    fun applySlash(item: SlashItem): Boolean = change { slashChosen(item) }
+
+    private fun slashChosen(item: SlashItem): Boolean {
         val i = index(slash?.first)
         slash = null
         val l = lines.getOrNull(i) ?: return false
@@ -277,6 +344,7 @@ class EditorState {
             SlashItem.TEXT -> l.kind = Kind.TEXT
             SlashItem.H1, SlashItem.H2, SlashItem.H3 -> { l.kind = Kind.HEADING; l.level = item.ordinal }
             SlashItem.BULLET -> l.kind = Kind.BULLET
+            SlashItem.NUMBER -> { l.kind = Kind.NUMBER; setNumber(l) }
             SlashItem.TASK -> { l.kind = Kind.TASK; l.checked = false }
         }
         focus(l, 0)
@@ -284,9 +352,11 @@ class EditorState {
     }
 
     /** Backspace with the cursor at the start of a line. Returns true if handled. */
-    fun backspaceAtStart(i: Int): Boolean {
+    fun backspaceAtStart(i: Int): Boolean = change { backspace(i) }
+
+    private fun backspace(i: Int): Boolean {
         val l = lines.getOrNull(i) ?: return false
-        if (l.kind == Kind.TASK || l.kind == Kind.BULLET || l.kind == Kind.HEADING) {
+        if (l.info() != null || l.kind == Kind.HEADING) {
             // The first Backspace drops the checkbox, bullet or heading, like Keep.
             l.kind = Kind.TEXT; l.indent = ""; l.raw = null
             return true
@@ -306,11 +376,13 @@ class EditorState {
         return true
     }
 
-    fun toggleChecked(i: Int) {
-        val l = lines.getOrNull(i) ?: return
+    /** Ticks or unticks an item. It moves to the ticked ones, or back to its place. */
+    fun toggleChecked(i: Int) = change {
+        val l = lines.getOrNull(i) ?: return@change
+        val file = inFileOrder()
         l.checked = !l.checked
         l.raw = null
-        sortDone()
+        showInOrder(file)
     }
 
     /** The item with the cursor, for the format bar's bell. */
@@ -321,8 +393,54 @@ class EditorState {
         l.raw = null
     }
 
-    fun remove(i: Int) {
-        if (i !in lines.indices) return
+    /** Ticked items stay below the others, so they are not moved by hand; an empty line has nothing to hold. */
+    fun movable(l: EdLine) = if (l.kind == Kind.TEXT) l.text.isNotBlank() else !(l.kind == Kind.TASK && l.checked)
+
+    /** The keys of the row being dragged and those nested under it. */
+    fun held(): Set<Long> {
+        val i = index(dragging)
+        return if (i < 0) emptySet() else lines.subList(i, groupEnd(lines.size, info(lines), i)).map { it.key }.toSet()
+    }
+
+    /** Where the row [key] lands when dropped above line [slot], held [levels] spaces to the right. */
+    fun dropPlace(key: Long, slot: Int, levels: Float): DropPlace? {
+        val i = index(key)
+        if (i < 0) return null
+        // The empty line kept at the end is not a place to drop below.
+        var s = slot
+        while (s == lines.size && s > 0 && lines[s - 1].let { it.kind == Kind.TEXT && it.text.isBlank() }) s--
+        return dropPlace(lines.size, info(lines), i, s, lines[i].indent.length + levels)
+    }
+
+    /** Moves a line and what is nested under it one step up (-1) or down (1). */
+    fun step(i: Int, dir: Int) {
+        val l = lines.getOrNull(i) ?: return
+        if (movable(l)) stepPlace(lines.size, info(lines), i, dir)?.let { move(i, it) }
+    }
+
+    /** Moves a line and what is nested under it to a place from [dropPlace] or [stepPlace]. */
+    fun move(from: Int, to: DropPlace) = change {
+        val head = lines.getOrNull(from) ?: return@change
+        val order = movedOrder(lines.size, info(lines), from, to.at)
+        if (head.info() != null) shift(from, to.indent - head.indent.length)
+        arrange(order.map { lines[it] })
+        head.rank = null // its place in the file follows from where it is now
+        if (head.kind == Kind.NUMBER) setNumber(head)
+        showInOrder(inFileOrder())
+        ensureTrailingText()
+    }
+
+    /** Changes the indent of a line and what is nested under it. */
+    private fun shift(i: Int, by: Int) {
+        if (by == 0) return
+        for (l in lines.subList(i, groupEnd(lines.size, info(lines), i)).toList()) {
+            l.indent = " ".repeat((l.indent.length + by).coerceAtLeast(0))
+            l.raw = null
+        }
+    }
+
+    fun remove(i: Int) = change {
+        if (i !in lines.indices) return@change
         lines.removeAt(i)
         ensureTrailingText()
         val f = lines[(i - 1).coerceAtLeast(0)]
@@ -330,8 +448,8 @@ class EditorState {
     }
 
     /** Adds lines that show images after the line [at] (the last one if null), in its place when it is empty. */
-    fun insertImages(files: List<String>, at: Long? = null) {
-        if (files.isEmpty() || lines.isEmpty()) return
+    fun insertImages(files: List<String>, at: Long? = null) = change {
+        if (files.isEmpty() || lines.isEmpty()) return@change
         var i = index(at).takeIf { it >= 0 } ?: lines.lastIndex
         if (lines[i].kind == Kind.TEXT && lines[i].text.isBlank()) lines.removeAt(i--)
         for (f in files) Images.line(f).let { lines.add(++i, mk(Kind.IMAGE, it, raw = it)) }
@@ -352,27 +470,32 @@ class EditorState {
     private fun target(): EdLine? = lines.getOrNull(index(focused))?.takeIf { !it.kind.isBlock }
 
     /** Turns the focused line into [kind] or back to text (the format bar's list buttons). */
-    fun toggleKind(kind: Kind) {
+    fun toggleKind(kind: Kind) = change { switchKind(kind) }
+
+    private fun switchKind(kind: Kind) {
         val l = target()
         if (l == null) {
             val last = lines.last()
-            if (last.kind == Kind.TEXT && last.text.isEmpty()) { last.kind = kind; focus(last) }
-            else { val n = mk(kind, ""); lines.add(n); focus(n) }
+            val l2 = if (last.kind == Kind.TEXT && last.text.isEmpty()) last.also { it.kind = kind; it.raw = null } else mk(kind, "").also { lines.add(it) }
+            if (kind == Kind.NUMBER) setNumber(l2)
+            focus(l2)
             return
         }
         l.kind = if (l.kind == kind) Kind.TEXT else kind
         if (l.kind == Kind.TEXT) l.indent = ""
+        if (l.kind == Kind.NUMBER) setNumber(l)
         l.checked = false
         l.raw = null
         pendingFocus = l.key
     }
 
-    /** Tab / Shift+Tab: indents or outdents a list item by two spaces. */
-    fun indent(by: Int) {
-        val l = target() ?: return
-        if (l.kind != Kind.TASK && l.kind != Kind.BULLET) return
-        l.indent = " ".repeat((l.indent.length + by).coerceAtLeast(0))
-        l.raw = null
+    /** Tab (1) and Shift+Tab (-1): moves a list item and what is nested under it one level in or out. */
+    fun indent(dir: Int) = change {
+        val l = target() ?: return@change
+        if (l.info() == null) return@change
+        val i = index(l.key)
+        shift(i, indentTo(lines.size, info(lines), i, dir) - l.indent.length)
+        if (l.kind == Kind.NUMBER) setNumber(l)
         pendingFocus = l.key
     }
 

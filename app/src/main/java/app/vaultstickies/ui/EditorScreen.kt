@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
@@ -63,7 +65,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -232,11 +234,11 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         if (!loaded) return@LaunchedEffect
         val ticks = flow { while (true) { emit(Unit); delay(2_000) } }
         merge(ticks, CloudSync.changes.drop(1).map { }).collect {
-            if (ownWrites > 0) return@collect
+            if (ownWrites > 0 || state.dragging != null) return@collect
             val id = handle.id ?: return@collect
             val base = handle.base ?: return@collect
             val n = runCatching { vm.vault.read(id) }.getOrNull() ?: return@collect
-            if (ownWrites > 0 || handle.id != id || handle.base !== base) return@collect
+            if (ownWrites > 0 || state.dragging != null || handle.id != id || handle.base !== base) return@collect
             reminder = n.reminder
             if (NoteFormat.sameText(n.body, base.body) && n.color == base.color) return@collect
             // Something typed here isn't saved yet: its save merges the two.
@@ -415,7 +417,8 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             scope.launch { runCatching { days = vm.vault.journalDays(page.first) } }
         }, onDay = ::turnTo)
 
-        Column(Modifier.weight(1f).fillMaxWidth().then(if (page != null) Modifier.turnPages(page.second, ::turnTo) else Modifier).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val scroll = rememberScrollState()
+        Column(Modifier.weight(1f).fillMaxWidth().then(if (page != null) Modifier.turnPages(page.second, ::turnTo) else Modifier).verticalScroll(scroll).padding(end = 16.dp, top = 8.dp, bottom = 8.dp)) {
             if (!loaded) return@Column
             reminder?.let { ReminderChip(it, p, Modifier.padding(bottom = 6.dp)) { askReminder() } }
             val textStyle = TextStyle(fontSize = 16.sp, color = p.ink, lineHeight = 23.sp)
@@ -425,12 +428,10 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
                     onValueChange = { rawText = it },
                     textStyle = textStyle.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
                     cursorBrush = SolidColor(p.ink),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 300.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp).heightIn(min = 300.dp),
                 )
             } else {
-                state.lines.forEachIndexed { i, l ->
-                    key(l.key) { LineEditor(state, l, p, textStyle, onSource = { setSource(true) }, onAdd = ::add, onImage = ::openImage) }
-                }
+                LineList(state, p, textStyle, scroll, gutter = 26.dp, onSource = { setSource(true) }, onAdd = ::add, onImage = ::openImage)
                 // Tapping below the text puts the cursor at the end.
                 Box(
                     Modifier.fillMaxWidth().heightIn(min = 160.dp)
@@ -496,6 +497,7 @@ internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource:
         TextBtn("H", TextStyle(background = Highlight)) { state.toggleMark("==") }
         TextBtn("<>", TextStyle(fontFamily = FontFamily.Monospace)) { state.toggleMark("`") }
         IconBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list") { state.toggleKind(Kind.BULLET) }
+        IconBtn(Icons.Filled.FormatListNumbered, "Numbered list") { state.toggleKind(Kind.NUMBER) }
         IconBtn(Icons.Outlined.CheckBox, "Checklist") { state.toggleKind(Kind.TASK) }
         val context = LocalContext.current
         IconBtn(Icons.Outlined.AddAlert, "Remind me of this item") {
@@ -503,8 +505,8 @@ internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource:
             if (l == null) Toast.makeText(context, "Tap a checklist item first.", Toast.LENGTH_SHORT).show()
             else pickItemReminder(context, state, l)
         }
-        IconBtn(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent") { state.indent(-2) }
-        IconBtn(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent") { state.indent(2) }
+        IconBtn(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent") { state.indent(-1) }
+        IconBtn(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent") { state.indent(1) }
         Spacer(Modifier.width(8.dp))
         IconBtn(Icons.Filled.Code, "Markdown source", on = rawMode, enabled = true, onClick = onSource)
     }
@@ -573,7 +575,7 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
         Column {
             Row(
                 verticalAlignment = Alignment.Top,
-                modifier = Modifier.fillMaxWidth().padding(start = (l.indent.length * 8).dp, top = if (l.kind == Kind.HEADING) 4.dp else 0.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = INDENT * l.indent.length, top = if (l.kind == Kind.HEADING) 4.dp else 0.dp),
             ) {
                 when (l.kind) {
                     Kind.TASK -> Icon(
@@ -584,6 +586,10 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                             .clickable { state.toggleChecked(state.index(l.key)) },
                     )
                     Kind.BULLET -> Text("•", color = p.ink, fontSize = 17.sp, modifier = Modifier.width(18.dp))
+                    Kind.NUMBER -> Text(
+                        "${l.number}${l.delim}", style = style, softWrap = false,
+                        modifier = Modifier.padding(top = 2.dp, end = 7.dp).widthIn(min = 18.dp),
+                    )
                     else -> {}
                 }
                 BasicTextField(
@@ -602,7 +608,9 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                             when {
                                 e.key == Key.Backspace && l.value.selection.collapsed && l.value.selection.start == 0 ->
                                     state.backspaceAtStart(state.index(l.key))
-                                e.key == Key.Tab -> { state.indent(if (e.isShiftPressed) -2 else 2); true }
+                                e.key == Key.Tab -> { state.indent(if (e.isShiftPressed) -1 else 1); true }
+                                e.isAltPressed && e.key == Key.DirectionUp -> { state.step(state.index(l.key), -1); true }
+                                e.isAltPressed && e.key == Key.DirectionDown -> { state.step(state.index(l.key), 1); true }
                                 e.isCtrlPressed && e.key == Key.B -> { state.toggleMark("**"); true }
                                 e.isCtrlPressed && e.key == Key.I -> { state.toggleMark("*"); true }
                                 e.isCtrlPressed && e.key == Key.T -> { state.toggleMark("~~"); true }
@@ -621,7 +629,7 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
                 }
             }
             l.remind?.takeIf { l.kind == Kind.TASK }?.let {
-                ReminderChip(it, p, Modifier.padding(start = (l.indent.length * 8 + 29).dp, bottom = 4.dp), off = l.checked) { pickItemReminder(context, state, l) }
+                ReminderChip(it, p, Modifier.padding(start = INDENT * l.indent.length + 29.dp, bottom = 4.dp), off = l.checked) { pickItemReminder(context, state, l) }
             }
         }
         val items = if (state.slash?.first == l.key) state.slashItems().filter { onAdd != null || (it != SlashItem.IMAGE && it != SlashItem.DRAWING) } else emptyList()

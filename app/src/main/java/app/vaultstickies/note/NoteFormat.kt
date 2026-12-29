@@ -169,7 +169,7 @@ object NoteFormat {
         return p
     }
 
-    private val LIST_MARKER = Regex("""(?m)^\s*[-*+] (\[[ xX]\] ?)?""")
+    private val LIST_MARKER = Regex("""(?m)^\s*(?:[-*+] (\[[ xX]\] ?)?|\d{1,9}[.)] )""")
 
     /** True when a body has no text besides empty list or checkbox markers. */
     fun isEffectivelyEmpty(body: String) = LIST_MARKER.replace(body, "").isBlank()
