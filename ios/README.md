@@ -68,6 +68,16 @@ While the app is open, an edit syncs 2 seconds later. Changes from the computer
 arrive at once, and changes from a server within 30 seconds. iOS also lets the
 app sync now and then in the background, but iOS decides when.
 
+## Reminders
+
+Set one on a whole note (the bell at the top of the editor, or **Remind me…**
+when you long-press a card) or on a checklist item (the bell above the
+keyboard). They are kept in the notes, as in the other apps. iOS alerts at the
+time by itself, also offline; **Done**, **Snooze** and **Stop** are under a long
+press on the alert, and swiping it away stops it. An alert answered on another
+device goes away here at the next sync, which can take a while when the app
+isn't open. iOS plans the next 60 reminders; opening the app plans more.
+
 ## Build it yourself (Mac)
 
 ```sh
@@ -86,6 +96,7 @@ and makes the unsigned `.ipa`.
 ## Code map
 
 - `VaultStickies/NoteFormat.swift`: parse and compose notes, frontmatter (a port of `NoteFormat.kt`)
+- `VaultStickies/Remind.swift`, `Reminders.swift`: reminders in the notes (a port of `Remind.kt`), their notifications and the sheet to set them
 - `VaultStickies/NoteStore.swift`: where notes live (app storage, or a folder picked in Files; a vault uses its `Sticky` folder), notes and trash, board order, undo
 - `VaultStickies/ObsidianBridge.swift`: the bridge plugin's sync report, the link that asks Obsidian to sync, and taking turns with it (a port of `SyncStatus.kt` and `ObsidianTurns.kt`)
 - `VaultStickies/Markdown.swift`: Markdown on cards and in the preview, link cards (a port of `Markdown.kt`)

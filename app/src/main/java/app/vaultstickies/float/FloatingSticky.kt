@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.vaultstickies.note.NoteFormat
 import app.vaultstickies.ui.FormatBar
+import app.vaultstickies.ui.ReminderChip
 import app.vaultstickies.ui.LineEditor
 import app.vaultstickies.ui.Paper
 import app.vaultstickies.ui.paperOf
@@ -89,6 +91,7 @@ internal fun FloatingSticky(s: StickyService.Sticky) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
                 if (!s.loaded) return@Column
+                s.reminder?.let { ReminderChip(it, p, Modifier.padding(bottom = 4.dp)) { s.askReminder() } }
                 val style = TextStyle(fontSize = 15.sp, color = p.ink, lineHeight = 21.sp)
                 if (s.rawMode) {
                     BasicTextField(
@@ -180,6 +183,7 @@ private fun Menu(s: StickyService.Sticky, p: Paper, close: () -> Unit) {
                 )
             }
         }
+        MenuRow(Icons.Outlined.AddAlert, "Remind me…", p) { close(); s.askReminder() }
         MenuRow(Icons.AutoMirrored.Outlined.List, "Notes list", p) { close(); s.openApp() }
         MenuRow(Icons.Outlined.Delete, "Delete note", p) { close(); s.delete() }
     }
