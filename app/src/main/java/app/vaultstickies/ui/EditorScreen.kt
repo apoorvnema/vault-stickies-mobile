@@ -113,6 +113,7 @@ import kotlinx.coroutines.CancellationException
 import app.vaultstickies.remind.pickReminder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.collectLatest
@@ -185,6 +186,8 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         if (page != null) days = runCatching { vm.vault.journalDays(page.first) }.getOrDefault(days)
         if (id != null) {
             val n = runCatching { vm.readNote(id) }.getOrNull()
+            // Left before it was read: another screen is showing by now.
+            ensureActive()
             if (n == null && page != null) {
                 // A day without a page yet looks like the journal's latest.
                 val j = runCatching { vm.vault.read(page.first) }.getOrNull()
