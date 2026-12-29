@@ -228,6 +228,27 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertEqual(store.note(a)?.body, "- [ ] old")
     }
 
+    func testAJournalPageKeepsEditsMadeOutside() throws {
+        let j = try store.createJournal(in: "")
+        let day = Folders.page(j, "2026-12-29")
+        store.savePage(day, body: "- [ ] a\n- [ ] b", color: "blue", pinned: false, reminder: nil)
+        let base = NoteStore.Base(body: "- [ ] a\n- [ ] b", color: "blue")
+        try Data("- [ ] a\n- [ ] b\n- [ ] c\n".utf8).write(to: dir.appendingPathComponent(day))
+        store.savePage(day, from: base, body: "- [x] a\n- [ ] b", color: "blue", pinned: false, reminder: nil)
+        let body = try XCTUnwrap(store.note(day)?.body)
+        XCTAssertTrue(body.contains("- [x] a") && body.contains("- [ ] c"))
+
+        // Ticking on the journal's card ticks its latest page.
+        store.toggleTask(j, line: 0)
+        XCTAssertNotEqual(store.note(day)?.body, body)
+
+        // Leaving a page that was empty here but written elsewhere keeps it.
+        let other = Folders.page(j, "2026-12-30")
+        try Data("from Obsidian\n".utf8).write(to: dir.appendingPathComponent(other))
+        store.savePage(other, from: NoteStore.Base(body: "", color: "blue"), body: "", color: "blue", pinned: false, reminder: nil, finalize: true)
+        XCTAssertEqual(store.note(other)?.body, "from Obsidian")
+    }
+
     func testAWholeVaultKeepsItsFoldersToItself() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
