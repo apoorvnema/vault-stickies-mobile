@@ -1,6 +1,8 @@
 package app.vaultstickies
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -20,8 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import app.vaultstickies.float.Stickies
+import app.vaultstickies.remind.Reminders
 import app.vaultstickies.ui.EditorScreen
 import app.vaultstickies.ui.NotesScreen
 import app.vaultstickies.ui.SetupScreen
@@ -34,6 +38,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_NOTE_ID = "note_id"
         const val EXTRA_NEW = "new_note"
+        /** Opened from a reminder's alert, which stops it. */
+        const val EXTRA_REMINDED = "reminded"
         const val EXTRA_CHECKLIST = "new_checklist"
     }
 
@@ -63,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     vm.error?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show(); vm.error = null }
                 }
                 FloatHandler()
+                AskNotifications()
                 app.vaultstickies.ui.PairDialog(vm)
                 if (!vm.hasFolder) {
                     SetupScreen(onAppStorage = { vm.useAppStorage() }, onPick = { picker.launch(null) })
@@ -91,6 +98,7 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         intent ?: return
         val id = intent.getStringExtra(EXTRA_NOTE_ID)
+        if (intent.getBooleanExtra(EXTRA_REMINDED, false)) Reminders.from(intent)?.let { vm.stopReminder(it) }
         when {
             id != null -> vm.screen = Screen.Editor(id)
             intent.getBooleanExtra(EXTRA_NEW, false) -> vm.screen = Screen.Editor(null, checklist = intent.getBooleanExtra(EXTRA_CHECKLIST, false))
@@ -103,6 +111,21 @@ class MainActivity : ComponentActivity() {
                 is DeepLink.Pair -> vm.askPair(link.link)
                 null -> {}
             }
+        }
+    }
+
+    /** Asks to allow notifications once there is a reminder, also one set on another device. */
+    @Composable
+    private fun AskNotifications() {
+        var asked by rememberSaveable { mutableStateOf(false) }
+        val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (ok) Reminders.checkSoon(this)
+            else Toast.makeText(this, "Notifications are off, so reminders can't alert you on this phone.", Toast.LENGTH_LONG).show()
+        }
+        LaunchedEffect(vm.notes) {
+            if (asked || Build.VERSION.SDK_INT < 33 || Reminders.allowed(this@MainActivity) || Reminders.of(vm.notes).isEmpty()) return@LaunchedEffect
+            asked = true
+            ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

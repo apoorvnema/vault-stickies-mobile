@@ -37,6 +37,7 @@ import app.vaultstickies.MainActivity
 import app.vaultstickies.R
 import app.vaultstickies.data.Vault
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.remind.pickReminder
 import app.vaultstickies.ui.EditorState
 import app.vaultstickies.ui.keepOwnColors
 import app.vaultstickies.ui.StickiesTheme
@@ -147,6 +148,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
         val state = EditorState()
         var color by mutableStateOf(initialColor)
         var pinned by mutableStateOf(false)
+        var reminder by mutableStateOf<java.time.LocalDateTime?>(null)
         var loaded by mutableStateOf(false)
         var collapsed by mutableStateOf(id?.let { prefs.collapsed(it) } ?: false)
         var editing by mutableStateOf(false)
@@ -220,7 +222,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                     close(this@Sticky, forget = true)
                     return@launch
                 }
-                state.load(n.body); color = n.color; pinned = n.pinned
+                state.load(n.body); color = n.color; pinned = n.pinned; reminder = n.reminder
                 saved = n.body to n.color
                 base = Vault.Base(n.body, n.color)
                 loaded = true
@@ -237,7 +239,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                 val n = saveLock.withLock { runCatching { vault.read(nid) }.getOrNull() } ?: return@launch
                 // Only if nothing changed here meanwhile (typing, a color picked).
                 if ((body() to color) != before || saved != before) return@launch
-                pinned = n.pinned
+                pinned = n.pinned; reminder = n.reminder
                 show(n.body, n.color)
             }
         }
@@ -268,6 +270,7 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                             if (NoteFormat.isEffectivelyEmpty(b)) return@runCatching
                             val nid = vault.create(c, b)
                             if (pinned) vault.setPinned(nid, true)
+                            reminder?.let { vault.setReminder(nid, it) }
                             id = nid
                             base = Vault.Base(b, c)
                             prefs.add(nid)
@@ -341,6 +344,14 @@ class StickyService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
             pinned = on
             val nid = id ?: return
             saves.launch { runCatching { vault.setPinned(nid, on) }; Widgets.refreshAll(this@StickyService) }
+        }
+
+        fun askReminder() = pickReminder(this@StickyService, "Remind me of this note", reminder) {
+            reminder = it
+            saves.launch {
+                saveLock.withLock { id?.let { nid -> runCatching { vault.setReminder(nid, it) } } }
+                Widgets.refreshAll(this@StickyService)
+            }
         }
 
         fun delete() {

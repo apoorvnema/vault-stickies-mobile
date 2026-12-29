@@ -1,5 +1,6 @@
 package app.vaultstickies.data
 
+import app.vaultstickies.note.Remind
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -48,7 +49,7 @@ class NoteCache(private val file: File?, private val now: () -> Long = System::c
                 repeat(d.readInt()) {
                     val ref = d.text()
                     val size = d.readLong()
-                    put(ref, Cached(size, Note(d.text(), d.text(), d.text(), d.text(), d.text(), d.readLong(), d.readBoolean())))
+                    put(ref, Cached(size, Note(d.text(), d.text(), d.text(), d.text(), d.text(), d.readLong(), d.readBoolean(), Remind.parse(d.text()))))
                 }
             }
         }
@@ -67,6 +68,7 @@ class NoteCache(private val file: File?, private val now: () -> Long = System::c
                     val n = c.note
                     d.text(n.id); d.text(n.title); d.text(n.body); d.text(n.color); d.text(n.updated)
                     d.writeLong(n.modified); d.writeBoolean(n.pinned)
+                    d.text(n.reminder?.let(Remind::format).orEmpty())
                 }
             }
             tmp.renameTo(file)
@@ -79,7 +81,7 @@ class NoteCache(private val file: File?, private val now: () -> Long = System::c
 
     companion object {
         /** Bump when [Note] or how it is parsed changes. */
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         /**
          * A file changed this recently is read again next time: a second change
