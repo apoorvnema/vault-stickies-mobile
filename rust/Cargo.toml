@@ -22,11 +22,11 @@ cli = ["uniffi/cli"]
 uniffi = "0.33"
 thiserror = "1"
 # The sync engine lives in the desktop app's repository; pinned to a commit.
-vault-stickies-sync = { git = "https://github.com/apoorvnema/vault-stickies-desktop", rev = "e930f196b35e450606d77e5bdccfe55c6d38cee0" }
+vault-stickies-sync = { git = "https://github.com/apoorvnema/vault-stickies-desktop", rev = "4560bbb331b34e4b648f7acee45cd5536a95387d" }
 
 [dev-dependencies]
 # The desktop's peer server, for the tests.
-vault-stickies-sync = { git = "https://github.com/apoorvnema/vault-stickies-desktop", rev = "e930f196b35e450606d77e5bdccfe55c6d38cee0", features = ["peer-server"] }
+vault-stickies-sync = { git = "https://github.com/apoorvnema/vault-stickies-desktop", rev = "4560bbb331b34e4b648f7acee45cd5536a95387d", features = ["peer-server"] }
 tempfile = "3"
 
 [profile.release]

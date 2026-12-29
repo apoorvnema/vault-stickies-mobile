@@ -1,6 +1,8 @@
 package app.vaultstickies.ui
 
 import android.app.Activity
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,7 +40,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
@@ -74,6 +78,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.TextStyle
@@ -93,6 +98,7 @@ import app.vaultstickies.MainViewModel
 import app.vaultstickies.Screen
 import app.vaultstickies.data.Vault
 import app.vaultstickies.note.NoteFormat
+import app.vaultstickies.remind.pickReminder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,6 +110,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import androidx.compose.runtime.mutableIntStateOf
 import app.vaultstickies.sync.CloudSync
+import java.time.LocalDateTime
 
 @Composable
 fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
@@ -112,6 +119,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
     var loaded by remember(screen.key) { mutableStateOf(false) }
     var color by remember(screen.key) { mutableStateOf("yellow") }
     var pinned by remember(screen.key) { mutableStateOf(false) }
+    var reminder by remember(screen.key) { mutableStateOf<LocalDateTime?>(null) }
     var updated by remember(screen.key) { mutableStateOf("") }
     var rawMode by remember(screen.key) { mutableStateOf(false) }
     var rawText by remember(screen.key) { mutableStateOf(TextFieldValue("")) }
@@ -166,6 +174,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             }
             state.load(n.body)
             color = n.color; pinned = n.pinned; updated = n.updated
+            reminder = n.reminder
             saved = n.body to n.color
             handle.base = Vault.Base(n.body, n.color)
         } else {
@@ -196,6 +205,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
             val base = handle.base ?: return@collect
             val n = runCatching { vm.vault.read(id) }.getOrNull() ?: return@collect
             if (ownWrites > 0 || state.dragging != null || handle.id != id || handle.base !== base) return@collect
+            reminder = n.reminder
             if (NoteFormat.sameText(n.body, base.body) && n.color == base.color) return@collect
             // Something typed here isn't saved yet: its save merges the two.
             if ((body() to color) != saved) return@collect
@@ -218,6 +228,14 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
 
     BackHandler { if (state.slash != null) state.slash = null else close() }
 
+    val context = LocalContext.current
+    fun askReminder() = pickReminder(context, "Remind me of this note", reminder) {
+        reminder = it
+        ownWrites++
+        val job = vm.setReminder(handle, it)
+        scope.launch { try { job.join() } finally { ownWrites-- } }
+    }
+
     val p = paperOf(color)
     // The note's color runs behind the status bar: light icons on a charcoal note.
     val view = LocalView.current
@@ -236,6 +254,9 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
                 if (handle.id != null) vm.setPinned(handle, pinned)
             }) {
                 Icon(if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, if (pinned) "Unpin" else "Pin", tint = p.ink)
+            }
+            IconButton(onClick = { askReminder() }) {
+                Icon(if (reminder != null) Icons.Filled.Notifications else Icons.Outlined.AddAlert, "Remind me of this note", tint = p.ink)
             }
             IconButton(onClick = { showColors = !showColors }) { Icon(Icons.Outlined.Palette, "Color", tint = p.ink) }
             Box {
@@ -281,6 +302,7 @@ fun EditorScreen(vm: MainViewModel, screen: Screen.Editor) {
         val scroll = rememberScrollState()
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(end = 16.dp, top = 8.dp, bottom = 8.dp)) {
             if (!loaded) return@Column
+            reminder?.let { ReminderChip(it, p, Modifier.padding(bottom = 6.dp)) { askReminder() } }
             val textStyle = TextStyle(fontSize = 16.sp, color = p.ink, lineHeight = 23.sp)
             if (rawMode) {
                 BasicTextField(
@@ -340,12 +362,21 @@ internal fun FormatBar(state: EditorState, p: Paper, rawMode: Boolean, onSource:
         IconBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "Bulleted list") { state.toggleKind(Kind.BULLET) }
         IconBtn(Icons.Filled.FormatListNumbered, "Numbered list") { state.toggleKind(Kind.NUMBER) }
         IconBtn(Icons.Outlined.CheckBox, "Checklist") { state.toggleKind(Kind.TASK) }
+        val context = LocalContext.current
+        IconBtn(Icons.Outlined.AddAlert, "Remind me of this item") {
+            val l = state.item()
+            if (l == null) Toast.makeText(context, "Tap a checklist item first.", Toast.LENGTH_SHORT).show()
+            else pickItemReminder(context, state, l)
+        }
         IconBtn(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Outdent") { state.indent(-1) }
         IconBtn(Icons.AutoMirrored.Filled.FormatIndentIncrease, "Indent") { state.indent(1) }
         Spacer(Modifier.width(8.dp))
         IconBtn(Icons.Filled.Code, "Markdown source", on = rawMode, enabled = true, onClick = onSource)
     }
 }
+
+private fun pickItemReminder(c: Context, state: EditorState, l: EdLine) =
+    pickReminder(c, "Remind me of this item", l.remind) { state.setReminder(l, it) }
 
 @Composable
 internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyle, onSource: () -> Unit) {
@@ -398,60 +429,66 @@ internal fun LineEditor(state: EditorState, l: EdLine, p: Paper, style: TextStyl
         done -> style.copy(color = p.faint, textDecoration = TextDecoration.LineThrough)
         else -> style
     }
+    val context = LocalContext.current
     Box {
-        Row(
-            verticalAlignment = Alignment.Top,
-            modifier = Modifier.fillMaxWidth().padding(start = INDENT * l.indent.length, top = if (l.kind == Kind.HEADING) 4.dp else 0.dp),
-        ) {
-            when (l.kind) {
-                Kind.TASK -> Icon(
-                    if (l.checked) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
-                    if (l.checked) "Mark not done" else "Mark done",
-                    tint = p.faint,
-                    modifier = Modifier.padding(top = 1.dp, end = 8.dp).size(21.dp).clip(RoundedCornerShape(4.dp))
-                        .clickable { state.toggleChecked(state.index(l.key)) },
+        Column {
+            Row(
+                verticalAlignment = Alignment.Top,
+                modifier = Modifier.fillMaxWidth().padding(start = INDENT * l.indent.length, top = if (l.kind == Kind.HEADING) 4.dp else 0.dp),
+            ) {
+                when (l.kind) {
+                    Kind.TASK -> Icon(
+                        if (l.checked) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
+                        if (l.checked) "Mark not done" else "Mark done",
+                        tint = p.faint,
+                        modifier = Modifier.padding(top = 1.dp, end = 8.dp).size(21.dp).clip(RoundedCornerShape(4.dp))
+                            .clickable { state.toggleChecked(state.index(l.key)) },
+                    )
+                    Kind.BULLET -> Text("•", color = p.ink, fontSize = 17.sp, modifier = Modifier.width(18.dp))
+                    Kind.NUMBER -> Text(
+                        "${l.number}${l.delim}", style = style, softWrap = false,
+                        modifier = Modifier.padding(top = 2.dp, end = 7.dp).widthIn(min = 18.dp),
+                    )
+                    else -> {}
+                }
+                BasicTextField(
+                    value = l.value,
+                    onValueChange = { state.onChange(state.index(l.key), it) },
+                    textStyle = lineStyle,
+                    cursorBrush = SolidColor(p.ink),
+                    visualTransformation = LivePreview(p.ink, p.faint, if (isFocused) l.value.selection.start else null),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 2.dp)
+                        .focusRequester(fr)
+                        .onFocusChanged { if (it.isFocused) state.focused = l.key else if (state.focused == l.key) state.focused = null }
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when {
+                                e.key == Key.Backspace && l.value.selection.collapsed && l.value.selection.start == 0 ->
+                                    state.backspaceAtStart(state.index(l.key))
+                                e.key == Key.Tab -> { state.indent(if (e.isShiftPressed) -1 else 1); true }
+                                e.isAltPressed && e.key == Key.DirectionUp -> { state.step(state.index(l.key), -1); true }
+                                e.isAltPressed && e.key == Key.DirectionDown -> { state.step(state.index(l.key), 1); true }
+                                e.isCtrlPressed && e.key == Key.B -> { state.toggleMark("**"); true }
+                                e.isCtrlPressed && e.key == Key.I -> { state.toggleMark("*"); true }
+                                e.isCtrlPressed && e.key == Key.T -> { state.toggleMark("~~"); true }
+                                e.isCtrlPressed && e.key == Key.H -> { state.toggleMark("=="); true }
+                                e.isCtrlPressed && e.key == Key.L -> { state.toggleKind(Kind.TASK); true }
+                                e.isCtrlPressed && e.key == Key.M -> { onSource(); true }
+                                else -> false
+                            }
+                        },
                 )
-                Kind.BULLET -> Text("•", color = p.ink, fontSize = 17.sp, modifier = Modifier.width(18.dp))
-                Kind.NUMBER -> Text(
-                    "${l.number}${l.delim}", style = style, softWrap = false,
-                    modifier = Modifier.padding(top = 2.dp, end = 7.dp).widthIn(min = 18.dp),
-                )
-                else -> {}
+                if (isFocused && l.kind == Kind.TASK) {
+                    Icon(
+                        Icons.Filled.Close, "Remove item", tint = p.faint,
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp).size(20.dp).clickable { state.remove(state.index(l.key)) },
+                    )
+                }
             }
-            BasicTextField(
-                value = l.value,
-                onValueChange = { state.onChange(state.index(l.key), it) },
-                textStyle = lineStyle,
-                cursorBrush = SolidColor(p.ink),
-                visualTransformation = LivePreview(p.ink, p.faint, if (isFocused) l.value.selection.start else null),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 2.dp)
-                    .focusRequester(fr)
-                    .onFocusChanged { if (it.isFocused) state.focused = l.key else if (state.focused == l.key) state.focused = null }
-                    .onPreviewKeyEvent { e ->
-                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when {
-                            e.key == Key.Backspace && l.value.selection.collapsed && l.value.selection.start == 0 ->
-                                state.backspaceAtStart(state.index(l.key))
-                            e.key == Key.Tab -> { state.indent(if (e.isShiftPressed) -1 else 1); true }
-                            e.isAltPressed && e.key == Key.DirectionUp -> { state.step(state.index(l.key), -1); true }
-                            e.isAltPressed && e.key == Key.DirectionDown -> { state.step(state.index(l.key), 1); true }
-                            e.isCtrlPressed && e.key == Key.B -> { state.toggleMark("**"); true }
-                            e.isCtrlPressed && e.key == Key.I -> { state.toggleMark("*"); true }
-                            e.isCtrlPressed && e.key == Key.T -> { state.toggleMark("~~"); true }
-                            e.isCtrlPressed && e.key == Key.H -> { state.toggleMark("=="); true }
-                            e.isCtrlPressed && e.key == Key.L -> { state.toggleKind(Kind.TASK); true }
-                            e.isCtrlPressed && e.key == Key.M -> { onSource(); true }
-                            else -> false
-                        }
-                    },
-            )
-            if (isFocused && l.kind == Kind.TASK) {
-                Icon(
-                    Icons.Filled.Close, "Remove item", tint = p.faint,
-                    modifier = Modifier.padding(start = 6.dp, top = 2.dp).size(20.dp).clickable { state.remove(state.index(l.key)) },
-                )
+            l.remind?.takeIf { l.kind == Kind.TASK }?.let {
+                ReminderChip(it, p, Modifier.padding(start = INDENT * l.indent.length + 29.dp, bottom = 4.dp), off = l.checked) { pickItemReminder(context, state, l) }
             }
         }
         val items = if (state.slash?.first == l.key) state.slashItems() else emptyList()
