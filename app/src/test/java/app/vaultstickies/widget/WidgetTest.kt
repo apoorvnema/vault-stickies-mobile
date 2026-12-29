@@ -5,9 +5,11 @@ import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.os.Parcel
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.RemoteViews
 import android.widget.TextView
@@ -26,6 +28,7 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import app.vaultstickies.data.Folders
 import app.vaultstickies.data.Vault
+import app.vaultstickies.note.Images
 import app.vaultstickies.ui.AppTheme
 import app.vaultstickies.ui.paperOf
 import kotlinx.coroutines.flow.first
@@ -41,7 +44,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config as RoboConfig
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
+import java.io.ByteArrayOutputStream
+import java.util.Random
 
 /** The widgets as Android gets them: what they show first, and how large they are. */
 @OptIn(ExperimentalGlanceApi::class)
@@ -195,6 +201,40 @@ class WidgetTest {
         Thread.sleep(5)
         Widgets.refreshAll(app, force = id)
         assertNotEquals(before, rev())
+    }
+
+    private fun images(v: View): Int = when (v) {
+        is ImageView -> if (v.contentDescription?.startsWith("🖼") == true) 1 else 0
+        is ListView -> (0 until (v.adapter?.count ?: 0)).sumOf { images(v.adapter.getView(it, null, v)) }
+        is ViewGroup -> (0 until v.childCount).sumOf { images(v.getChildAt(it)) }
+        else -> 0
+    }
+
+    /** A picture that is hard to make small. */
+    private fun noise(): ByteArray {
+        val r = Random(1)
+        val b = Bitmap.createBitmap(IntArray(1600 * 1200) { r.nextInt() or (0xFF shl 24) }, 1600, 1200, Bitmap.Config.ARGB_8888)
+        return ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun notesWithPhotosFitInOneMessage() = runBlocking {
+        val photo = noise()
+        repeat(12) { vault.create("yellow", "Trip $it\n" + (1..4).joinToString("\n") { Images.line(runBlocking { vault.addImage("Photo", "jpg", photo) }) } + "\n- [ ] pack") }
+        val rv = NotesWidget().show(add(NotesWidgetReceiver::class.java))
+        assertTrue("${bytes(rv)} bytes", bytes(rv) in 60_000 until LIMIT)
+        assertEquals(WidgetFit.MAX_IMAGES, images(rv.apply(app, AppWidgetHostView(app))))
+        assertTrue("🖼 Photo" in texts(rv))
+
+        val one = SingleNoteWidget().show(single(vault.list().first().id))
+        assertEquals(WidgetFit.MAX_IMAGES, images(one.apply(app, AppWidgetHostView(app))))
+    }
+
+    @Test
+    fun aMissingPhotoIsNamed() = runBlocking {
+        val rv = SingleNoteWidget().show(single(vault.create("green", "Trip\n![[Photo 2026-12-29 121530 a1b2.jpg]]")))
+        assertEquals(listOf("Trip", "🖼 Photo"), texts(rv).filter { it.isNotEmpty() })
     }
 
     private companion object {

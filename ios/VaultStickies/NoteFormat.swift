@@ -96,7 +96,7 @@ enum NoteFormat {
 
     static func titleOf(_ body: String, fallback: String) -> String {
         for line in body.components(separatedBy: "\n") {
-            var t = String(line.trimmingCharacters(in: .whitespaces).drop(while: { "#->* ".contains($0) }))
+            var t = String(Images.without(line).trimmingCharacters(in: .whitespaces).drop(while: { "#->* ".contains($0) }))
             for p in ["[ ] ", "[x] ", "[X] "] where t.hasPrefix(p) { t = String(t.dropFirst(p.count)) }
             t = Remind.strip(t)
             t = t.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "~~", with: "")

@@ -19,7 +19,7 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
     private func fail(_ e: Error) -> SyncException { .Failed(msg: e.localizedDescription) }
 
     func list() throws -> [LocalFile] {
-        do { return try Folders.notes(in: dir).compactMap(info) } catch { throw fail(error) }
+        do { return try (Folders.notes(in: dir) + Images.attachments(in: dir)).compactMap(info) } catch let e as SyncException { throw e } catch { throw fail(error) }
     }
 
     func read(name: String) throws -> Data {
@@ -42,6 +42,7 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
     func trash(name: String) throws {
         folderLock.lock()
         defer { folderLock.unlock() }
+        if Images.isAttachment(name) { return Images.move(Folders.fileOf(name), in: dir, toTrash: true) }
         guard fm.fileExists(atPath: dir.appendingPathComponent(name).path) else { return }
         do { _ = try Folders.trash(name, in: dir) } catch { throw fail(error) }
         Folders.removeEmpty(in: dir, around: name)
@@ -54,6 +55,9 @@ final class FileFolder: NoteFolder, @unchecked Sendable {
         do { try fm.removeItem(at: dir.appendingPathComponent(name)) } catch { throw fail(error) }
         Folders.removeEmpty(in: dir, around: name)
     }
+
+    /// `list` has the images too; without this the sync would take them for deleted.
+    func images() -> Bool { true }
 
     func subfolders() -> Bool { !Folders.isVaultRoot(dir) }
 
